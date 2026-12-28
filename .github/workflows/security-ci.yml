@@ -24,10 +24,10 @@ jobs:
     runs-on: "ubuntu-latest"
     steps:
       - name: "Checkout"
-        uses: "actions/checkout@v4"
+        uses: "actions/checkout@v7"
 
       - name: "Setup Go"
-        uses: "actions/setup-go@v5"
+        uses: "actions/setup-go@v7"
         with:
           go-version: "stable"
           cache-dependency-path: "backend/go.mod"
@@ -65,10 +65,10 @@ jobs:
     runs-on: "ubuntu-latest"
     steps:
       - name: "Checkout"
-        uses: "actions/checkout@v4"
+        uses: "actions/checkout@v7"
 
       - name: "Setup Node.js"
-        uses: "actions/setup-node@v4"
+        uses: "actions/setup-node@v7"
         with:
           node-version: "22"
 
@@ -87,12 +87,12 @@ jobs:
     runs-on: "ubuntu-latest"
     steps:
       - name: "Checkout completo"
-        uses: "actions/checkout@v4"
+        uses: "actions/checkout@v7"
         with:
           fetch-depth: 0
 
       - name: "Setup Node.js"
-        uses: "actions/setup-node@v4"
+        uses: "actions/setup-node@v7"
         with:
           node-version: "22"
 
@@ -111,7 +111,7 @@ jobs:
           semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --error --exclude ".github/scripts/security-guard.mjs" "."
 
       - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
-        uses: "aquasecurity/trivy-action@0.35.0"
+        uses: "aquasecurity/trivy-action@v0.36.0"
         with:
           scan-type: "fs"
           scan-ref: "."
@@ -125,7 +125,7 @@ jobs:
     runs-on: "ubuntu-latest"
     steps:
       - name: "Checkout completo"
-        uses: "actions/checkout@v4"
+        uses: "actions/checkout@v7"
         with:
           fetch-depth: 0
 
