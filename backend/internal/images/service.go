@@ -56,11 +56,14 @@ type Service struct {
 func NewService(tempDir, ffmpegBin string, validator *security.URLValidator, ttl time.Duration) *Service {
 	baseDir := filepath.Join(tempDir, "images")
 	_ = os.MkdirAll(baseDir, 0o755)
+	if validator == nil {
+		validator = security.NewURLValidator()
+	}
 	return &Service{
 		baseDir:    baseDir,
 		ffmpegBin:  ffmpegBin,
 		validator:  validator,
-		httpClient: &http.Client{Timeout: 20 * time.Second},
+		httpClient: validator.NewSafeHTTPClient(20 * time.Second),
 		ttl:        ttl,
 		items:      make(map[string]PreparedImage),
 	}
@@ -86,18 +89,19 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 	var lastErr error
 
 	for _, candidate := range candidates {
-		if _, err := s.validator.Validate(ctx, candidate); err != nil {
+		parsedURL, err := s.validator.Validate(ctx, candidate)
+		if err != nil {
 			lastErr = err
 			continue
 		}
-		data, ct, err := s.fetchImage(ctx, candidate, referer, userAgent)
+		data, ct, err := s.fetchImage(ctx, parsedURL, referer, userAgent)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		body = data
 		mimeType = ct
-		usedURL = candidate
+		usedURL = parsedURL.String()
 		break
 	}
 	if len(body) == 0 {
@@ -114,7 +118,8 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 	}
 
 	origExt := ExtFromMimeOrURL(mimeType, usedURL)
-	rawPath := filepath.Join(dir, "raw."+origExt)
+	rawName := rawFilenameForExt(origExt)
+	rawPath := filepath.Join(dir, rawName)
 	if err := os.WriteFile(rawPath, body, 0o644); err != nil {
 		_ = os.RemoveAll(dir)
 		return PreparedImage{}, err
@@ -130,7 +135,8 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 			_ = os.RemoveAll(dir)
 			return PreparedImage{}, fmt.Errorf("ffmpeg indisponivel para conversao de imagem")
 		}
-		convPath := filepath.Join(dir, "converted."+targetFmt)
+		convName := convertedFilenameForFormat(targetFmt)
+		convPath := filepath.Join(dir, convName)
 		cmd := exec.CommandContext(ctx, s.ffmpegBin, "-y", "-loglevel", "error", "-i", rawPath, convPath)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -214,8 +220,19 @@ func (s *Service) CleanupExpired() {
 	}
 }
 
-func (s *Service) fetchImage(ctx context.Context, rawURL, referer, userAgent string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+func (s *Service) fetchImage(ctx context.Context, target *url.URL, referer, userAgent string) ([]byte, string, error) {
+	safeScheme := "https"
+	if strings.EqualFold(target.Scheme, "http") {
+		safeScheme = "http"
+	}
+	cleanURL := &url.URL{
+		Scheme:   safeScheme,
+		Host:     target.Host,
+		Path:     target.Path,
+		RawPath:  target.RawPath,
+		RawQuery: target.RawQuery,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL.String(), nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -281,16 +298,42 @@ func ExtFromMimeOrURL(mimeType, rawURL string) string {
 	}
 	parsed, err := url.Parse(rawURL)
 	if err == nil {
-		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(parsed.Path), "."))
-		switch ext {
-		case "png", "webp", "gif", "avif", "jpg", "jpeg":
-			if ext == "jpeg" {
-				return "jpg"
-			}
-			return ext
+		switch strings.ToLower(strings.TrimPrefix(filepath.Ext(parsed.Path), ".")) {
+		case "png":
+			return "png"
+		case "webp":
+			return "webp"
+		case "gif":
+			return "gif"
+		case "avif":
+			return "avif"
+		case "jpg", "jpeg":
+			return "jpg"
 		}
 	}
 	return "jpg"
+}
+
+func rawFilenameForExt(ext string) string {
+	switch ext {
+	case "png":
+		return "raw.png"
+	case "webp":
+		return "raw.webp"
+	case "gif":
+		return "raw.gif"
+	case "avif":
+		return "raw.avif"
+	default:
+		return "raw.jpg"
+	}
+}
+
+func convertedFilenameForFormat(targetFmt string) string {
+	if targetFmt == "png" {
+		return "converted.png"
+	}
+	return "converted.jpg"
 }
 
 func titleFromImageURL(rawURL string) string {

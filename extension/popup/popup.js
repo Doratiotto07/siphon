@@ -73,11 +73,24 @@ function formatSourceType(sourceType) {
 }
 
 function looksLikePlaylistUrl(rawUrl) {
-  const lower = String(rawUrl || "").toLowerCase();
-  if (lower.includes("list=") && (lower.includes("youtube.com") || lower.includes("youtu.be"))) {
+  if (!rawUrl) return false;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  const isYouTube =
+    host === "youtube.com" ||
+    host.endsWith(".youtube.com") ||
+    host === "youtu.be";
+  if (isYouTube && parsed.searchParams.has("list")) {
     return true;
   }
-  return ["/playlist", "/sets/", "/album/", "/albums/", "/mixes/"].some((m) => lower.includes(m));
+  const path = parsed.pathname.toLowerCase();
+  return ["/playlist", "/sets/", "/album/", "/albums/", "/mixes/"].some((m) => path.includes(m));
 }
 
 async function checkBackend() {
