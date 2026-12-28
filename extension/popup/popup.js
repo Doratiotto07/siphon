@@ -82,6 +82,7 @@ function looksLikePlaylistUrl(rawUrl) {
 
 async function checkBackend() {
   try {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     const res = await fetch(`${API_BASE}/api/v1/health`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -283,6 +284,7 @@ function createImageCard(image) {
     dlBtn.textContent = "Preparando...";
     statusNote.hidden = true;
     try {
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/images/prepare`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -519,6 +521,7 @@ function createVideoCard(video, opts = {}) {
     statsText.textContent = "";
 
     try {
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/downloads`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -566,6 +569,7 @@ function createVideoCard(video, opts = {}) {
     if (!currentJobId) return;
     cancelBtn.disabled = true;
     try {
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       await fetch(`${API_BASE}/api/v1/downloads/${encodeURIComponent(currentJobId)}`, {
         method: "DELETE"
       });
@@ -683,6 +687,7 @@ els.loadForm.addEventListener("submit", async (event) => {
     const payload = await collectTabContext(targetUrl);
     const { images: capturedImages, ...inspectPayload } = payload;
     inspectPayload.include_playlist = Boolean(els.playlistToggle.checked || looksLikePlaylistUrl(targetUrl));
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     const res = await fetch(`${API_BASE}/api/v1/inspect`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

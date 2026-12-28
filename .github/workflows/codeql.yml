@@ -38,7 +38,7 @@ jobs:
         if: "matrix.language == 'go'"
         uses: "actions/setup-go@v5"
         with:
-          go-version-file: "backend/go.mod"
+          go-version: "stable"
 
       - name: "Compilar Go para analise"
         if: "matrix.language == 'go'"

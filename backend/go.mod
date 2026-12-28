@@ -1,3 +1,3 @@
 module github.com/vibexagencyoficial-bit/brave-video-downloader
 
-go 1.24
+go 1.27

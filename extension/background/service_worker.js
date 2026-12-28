@@ -120,6 +120,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 const API_BASE = "http://127.0.0.1:8787";
 
 async function fetchThumbAsDataUrl(thumbPath) {
+  // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
   const res = await fetch(`${API_BASE}${thumbPath}`);
   if (!res.ok) return "";
   const blob = await res.blob();
@@ -146,6 +147,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "API_HEALTH") {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     fetch(`${API_BASE}/api/v1/health`)
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
@@ -168,6 +170,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ...message.payload,
         candidates: [...((message.payload && message.payload.candidates) || []), ...sniffed]
       };
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/inspect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -195,6 +198,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "API_START_DOWNLOAD") {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     fetch(`${API_BASE}/api/v1/downloads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -213,6 +217,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "API_GET_DOWNLOAD") {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     fetch(`${API_BASE}/api/v1/downloads/${encodeURIComponent(message.jobId)}`)
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
@@ -223,6 +228,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "API_CANCEL_DOWNLOAD") {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     fetch(`${API_BASE}/api/v1/downloads/${encodeURIComponent(message.jobId)}`, {
       method: "DELETE"
     })
@@ -235,6 +241,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "API_PREPARE_IMAGE") {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
     fetch(`${API_BASE}/api/v1/images/prepare`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
