@@ -6,7 +6,12 @@
   const MIN_HEIGHT = 120;
   const MIN_IMG_WIDTH = 180;
   const MIN_IMG_HEIGHT = 140;
+  const FEATURED_IMG_WIDTH = 320;
+  const FEATURED_IMG_HEIGHT = 280;
   const MIN_IMG_NATURAL = 200;
+  const FEATURED_IMG_NATURAL = 380;
+  const MIN_AUDIO_WIDTH = 140;
+  const MIN_AUDIO_HEIGHT = 24;
   const INSET = 12;
 
   const entries = new Map(); // element (video or img) -> { el, kind, host, button, shadow, wrap, panel, panelContent }
@@ -361,16 +366,17 @@
     return "Video direto";
   }
 
-  function collectCandidates(clickedVideo) {
+  function collectCandidates(clickedEl) {
     const pageTitle = (metaContent('meta[property="og:title"]') || document.title || "").trim();
     const ogImage = absoluteUrl(metaContent('meta[property="og:image"]'));
     const candidates = [];
     const seen = new Set();
 
-    function addFromVideo(v) {
-      const poster = absoluteUrl(v.getAttribute("poster")) || ogImage;
-      const width = v.videoWidth || 0;
-      const height = v.videoHeight || 0;
+    function addFromMedia(v) {
+      const isAudio = v.tagName === "AUDIO";
+      const poster = isAudio ? ogImage : (absoluteUrl(v.getAttribute("poster")) || ogImage);
+      const width = isAudio ? 0 : (v.videoWidth || 0);
+      const height = isAudio ? 0 : (v.videoHeight || 0);
       const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
       const hasDRM = Boolean(v.mediaKeys);
       const urls = [];
@@ -383,7 +389,7 @@
       if (hasDRM && urls.length === 0) {
         candidates.push({
           url: window.location.href,
-          title: pageTitle || "Video protegido",
+          title: pageTitle || "Midia protegida",
           poster,
           width,
           height,
@@ -409,9 +415,11 @@
       }
     }
 
-    if (clickedVideo) addFromVideo(clickedVideo);
-    for (const v of Array.from(document.querySelectorAll("video"))) {
-      if (v !== clickedVideo) addFromVideo(v);
+    if (clickedEl && (clickedEl.tagName === "VIDEO" || clickedEl.tagName === "AUDIO")) {
+      addFromMedia(clickedEl);
+    }
+    for (const v of Array.from(document.querySelectorAll("video, audio"))) {
+      if (v !== clickedEl) addFromMedia(v);
     }
 
     return {
@@ -463,6 +471,32 @@
     }
     const rect = img.getBoundingClientRect();
     if (rect.width < MIN_IMG_WIDTH || rect.height < MIN_IMG_HEIGHT) return false;
+    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+      return false;
+    }
+    return true;
+  }
+
+  function isFeaturedImage(img) {
+    if (!isImageEligible(img)) return false;
+    const rect = img.getBoundingClientRect();
+    const natW = img.naturalWidth || 0;
+    const natH = img.naturalHeight || 0;
+    if (window.location.pathname.includes("/pin/") && rect.width >= 260 && rect.height >= 220) {
+      return true;
+    }
+    return rect.width >= FEATURED_IMG_WIDTH && rect.height >= FEATURED_IMG_HEIGHT && natW >= FEATURED_IMG_NATURAL && natH >= 240;
+  }
+
+  function isAudioEligible(audio) {
+    if (!audio || !audio.isConnected) return false;
+    if (!audio.hasAttribute("controls")) return false;
+    const style = window.getComputedStyle(audio);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
+      return false;
+    }
+    const rect = audio.getBoundingClientRect();
+    if (rect.width < MIN_AUDIO_WIDTH || rect.height < MIN_AUDIO_HEIGHT) return false;
     if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
       return false;
     }
@@ -1067,11 +1101,23 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "vg-trigger";
-    btn.setAttribute("aria-label", kind === "image" ? "Baixar imagem com Siphon" : "Baixar midia com Siphon");
+    const ariaLabel = kind === "image"
+      ? "Baixar imagem em alta qualidade com Siphon"
+      : kind === "audio"
+        ? "Baixar audio com Siphon"
+        : "Baixar video com Siphon";
+    const labelText = kind === "image"
+      ? "Baixar imagem"
+      : kind === "audio"
+        ? "Baixar audio"
+        : "Baixar video";
+    btn.setAttribute("aria-label", ariaLabel);
     const iconSvg = kind === "image"
       ? `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><circle cx="9" cy="10" r="2" fill="#111317"/><path d="M5.5 17L10.5 12L14 15.5L16.5 13L19.5 17H5.5Z" fill="#111317"/></svg>`
-      : `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg>`;
-    btn.innerHTML = `${iconSvg}<span>Baixar</span>`;
+      : kind === "audio"
+        ? `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 15.5a2 2 0 1 1-1.5-1.93V9.5l6.5-1.5v5.5a2 2 0 1 1-1.5-1.93V9.7l-3.5.8v5z" fill="#111317"/></svg>`
+        : `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg>`;
+    btn.innerHTML = `${iconSvg}<span>${labelText}</span>`;
 
     wrap.appendChild(btn);
     shadow.append(style, wrap);
@@ -1115,7 +1161,15 @@
     }
 
     const videos = new Set(document.querySelectorAll("video"));
+    const audios = new Set(document.querySelectorAll("audio"));
     const activeImages = new Set();
+
+    // Featured/large images (such as Pinterest pin detail pages) always show the download button.
+    for (const img of Array.from(document.querySelectorAll("img"))) {
+      if (isFeaturedImage(img)) {
+        activeImages.add(img);
+      }
+    }
     if (hoveredImage && hoveredImage.isConnected && isImageEligible(hoveredImage)) {
       activeImages.add(hoveredImage);
     }
@@ -1125,6 +1179,8 @@
 
     for (const [el, entry] of Array.from(entries.entries())) {
       if (entry.kind === "video" && !videos.has(el)) {
+        removeEntry(el);
+      } else if (entry.kind === "audio" && !audios.has(el)) {
         removeEntry(el);
       } else if (entry.kind === "image" && !activeImages.has(el)) {
         removeEntry(el);
@@ -1141,6 +1197,18 @@
         continue;
       }
       placeEntry(ensureEntry(v, "video"), v);
+    }
+
+    for (const a of audios) {
+      if (!isAudioEligible(a)) {
+        const existing = entries.get(a);
+        if (existing) {
+          existing.wrap.style.display = "none";
+          if (openEntry === existing) closePanel();
+        }
+        continue;
+      }
+      placeEntry(ensureEntry(a, "audio"), a);
     }
 
     for (const img of activeImages) {

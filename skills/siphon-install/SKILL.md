@@ -92,6 +92,7 @@ Entregar sempre:
 - **Health check retorna `ytdlp: false` ou `ffmpeg: false`:** orientar a instalar a dependência faltante e reabrir o terminal antes de reiniciar o backend.
 - **Popup mostra `Offline`:** confirmar se o terminal do backend continua aberto (não fechar a janela enquanto usar a extensão) e validar `http://127.0.0.1:8787/api/v1/health`.
 - **Site com DRM (Netflix, Prime Video, Spotify DRM):** informar honestamente que conteúdo protegido por DRM não pode ser baixado.
+- **Uso por agentes via MCP:** compilar `cd "backend" && go build -o "bin\siphon-mcp.exe" "./cmd/mcp"` e registrar o servidor `stdio` (`siphon_health`, `siphon_inspect`, `siphon_download_media`, `siphon_download_image`) com `SIPHON_API_URL="http://127.0.0.1:8787"`.
 
 ## Examples
 

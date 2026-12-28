@@ -5,6 +5,7 @@ Instruções obrigatórias para qualquer agente de IA que trabalhar neste reposi
 ## Leitura Obrigatória / Required Reading
 - **Instalar, iniciar o backend ou orientar o usuário a instalar a extensão no navegador (Manifest V3):**
   Leia e siga obrigatoriamente **`skills/siphon-install/SKILL.md`** (bilíngue: Português e Inglês).
+- **Usar o Siphon via MCP:** compile `backend/cmd/mcp` (`go build -o "bin/siphon-mcp.exe" "./cmd/mcp"`) e use as ferramentas `siphon_health`, `siphon_inspect`, `siphon_download_media` e `siphon_download_image` apontando para `http://127.0.0.1:8787`.
 - Sempre responda no idioma do usuário (PT-BR ou English).
 
 ## Regras deste Repositório
