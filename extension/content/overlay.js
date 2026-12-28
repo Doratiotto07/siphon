@@ -487,14 +487,14 @@
     const panel = document.createElement("div");
     panel.className = "vg-panel";
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "VideoGrab opcoes de video");
+    panel.setAttribute("aria-label", "Siphon opcoes de midia");
 
     const head = document.createElement("div");
     head.className = "vg-panel-head";
 
     const title = document.createElement("div");
     title.className = "vg-panel-title";
-    title.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg><span>VideoGrab</span>`;
+    title.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg><span>Siphon</span>`;
 
     const actions = document.createElement("div");
     actions.className = "vg-head-actions";
@@ -1067,7 +1067,7 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "vg-trigger";
-    btn.setAttribute("aria-label", kind === "image" ? "Baixar imagem com VideoGrab" : "Baixar video com VideoGrab");
+    btn.setAttribute("aria-label", kind === "image" ? "Baixar imagem com Siphon" : "Baixar midia com Siphon");
     const iconSvg = kind === "image"
       ? `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><circle cx="9" cy="10" r="2" fill="#111317"/><path d="M5.5 17L10.5 12L14 15.5L16.5 13L19.5 17H5.5Z" fill="#111317"/></svg>`
       : `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg>`;

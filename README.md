@@ -1,6 +1,17 @@
-# VideoGrab (Extensão Brave + Backend Go)
+# Siphon (Extensão Brave + Backend Go)
 
-Extensão **Manifest V3** para o **Brave** integrada a um backend local em **Go** (`127.0.0.1:8787`) que carrega a página atual ou qualquer URL, identifica vídeos com miniatura e baixa na **melhor qualidade disponível** (via `yt-dlp` + `ffmpeg`).
+[Português](README.md) | [English](README.en.md)
+
+Extensão **Manifest V3** para o **Brave** integrada a um backend local em **Go** (`127.0.0.1:8787`) para baixar **vídeos**, **áudios** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` com escolha de **kbps**), **playlists inteiras** (`.zip`) e **imagens** em alta resolução, usando `yt-dlp` e `ffmpeg`.
+
+## Recursos
+
+- **Botão direto na página (Shadow DOM):** aparece no canto superior direito de vídeos (`>= 180×120px`) e ao passar o mouse sobre imagens grandes (`>= 180×140px`).
+- **Popup completo:** campo para carregar a aba atual ou colar qualquer URL, abas com contagem real (`Todos`, `Videos`, `Audio`, `Playlists`, `Imagens`) e miniaturas `16:9`.
+- **Vídeos na melhor qualidade:** seleção automática de `bestvideo*+bestaudio/best` (com remux para `mp4` e fallback para `mkv`) ou escolha manual da resolução disponível (`2160p 4K`, `1080p`, `720p`, etc.).
+- **Áudio com formato e kbps configuráveis:** `MP3`, `WAV` (sem perda), `FLAC` (sem perda), `M4A` e `OPUS`, com taxa de bits selecionável (`Melhor VBR`, `320`, `256`, `192`, `128`, `96`, `64 kbps`).
+- **Playlists em `.zip`:** detecta playlists de vídeo ou áudio (YouTube, YouTube Music, SoundCloud, Bandcamp, etc.), baixa tudo com progresso por faixa (`Item X/Y`) e entrega um único `.zip`.
+- **Imagens em resolução original:** suporte a `srcset`, upgrade automático para `/originals/` no Pinterest (com fallback) e conversão opcional para `PNG` ou `JPG`.
 
 ## Requisitos locais
 
@@ -22,28 +33,27 @@ Confirme em `http://127.0.0.1:8787/api/v1/health`.
 
 1. Abra `brave://extensions`.
 2. Ative o **Modo do desenvolvedor** (canto superior direito).
-3. Clique em **Carregar sem compactação** e selecione a pasta `d:\agentes\Sites\brave-video-downloader\extension`.
-4. Fixe o ícone **VideoGrab** na barra do Brave.
+3. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
+4. Fixe o ícone **Siphon** na barra do Brave.
 
-### 3. Baixar um vídeo
+### 3. Baixar mídia
 
-1. Abra a página com o vídeo (ou cole a URL no campo **Pagina ou link do video**).
-2. Clique em **Carregar pagina**.
-3. O card aparece com a **miniatura**, resolução máxima detectada e duração.
-4. Clique em **Baixar melhor qualidade** e acompanhe o progresso até o arquivo ir para a pasta de **Downloads** do Brave.
+- **Direto na página:** clique no botão **Baixar** no vídeo (ou passe o mouse sobre uma imagem), escolha qualidade/formato/kbps e baixe sem sair da página.
+- **Pelo popup:** clique em **Siphon**, clique em **Carregar pagina** (ou cole uma URL) e escolha entre `Videos`, `Audio`, `Playlists` ou `Imagens`.
 
 ## Limitação conhecida (DRM)
 
-Sites protegidos por **DRM (Widevine / PlayReady / FairPlay)**, como serviços de assinatura fechados, não podem ser descriptografados. Nesses casos a extensão exibe o aviso `DRM nao suportado`.
+Sites protegidos por **DRM (Widevine / PlayReady / FairPlay)**, como plataformas fechadas de assinatura de vídeo ou música, não podem ser descriptografados. Nesses casos a extensão informa `DRM nao suportado`.
 
 ## Segurança
 
 - O backend escuta apenas em `127.0.0.1:8787`.
 - Origens web comuns são bloqueadas via CORS (`403`); apenas `chrome-extension://` e loopback local são aceitos.
-- URLs com `file://`, `javascript:`, `data:` ou IPs privados/loopback são bloqueadas.
+- URLs com `file://`, `javascript:`, `data:` ou IPs privados/loopback são bloqueadas (anti-SSRF).
+- Nenhum comando é executado via shell (`exec.CommandContext` com slice de argumentos).
 - Suporta `LOCAL_TOKEN` opcional para exigir o header `X-Local-Token`.
 
 ## Testes e CI/CD
 
-- Local (backend): `cd "backend" && go test -v "./..."`
-- CI/CD na VM do Guara.run (sem GitHub Actions): `.\scripts\run-ci-in-vm.ps1 -NoPush`
+- **Local:** `cd "backend" && go test -v "./..."`
+- **VM Guara.run (sem GitHub Actions):** `.\scripts\run-ci-in-vm.ps1 -NoPush`

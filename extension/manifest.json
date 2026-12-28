@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "VideoGrab (Brave + Go)",
-  "version": "1.0.0",
-  "description": "Carrega a pagina atual ou qualquer URL, identifica videos disponiveis com miniatura e baixa na melhor qualidade pelo backend local em Go.",
+  "name": "Siphon · Media Downloader",
+  "version": "1.1.0",
+  "description": "Baixe videos, audios (MP3, WAV, FLAC, M4A, OPUS com kbps), playlists (.zip) e imagens direto da pagina ou pelo popup usando backend local em Go.",
   "permissions": [
     "activeTab",
     "tabs",
@@ -27,7 +27,7 @@
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "VideoGrab",
+    "default_title": "Siphon",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

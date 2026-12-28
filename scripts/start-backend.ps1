@@ -16,5 +16,5 @@ if (-not (Test-Path -LiteralPath "$binPath")) {
   if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar o backend Go." }
 }
 
-Write-Host "==> Iniciando VideoGrab backend em http://$Addr"
+Write-Host "==> Iniciando Siphon backend em http://$Addr"
 & "$binPath"
