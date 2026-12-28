@@ -24,7 +24,7 @@ import (
 var numericHeightRe = regexp.MustCompile(`^[1-9][0-9]{2,3}$`)
 
 var (
-	ErrJobNotFound = errors.New("download job not found")
+	ErrJobNotFound  = errors.New("download job not found")
 	ErrFileNotReady = errors.New("download file is not ready")
 )
 

@@ -31,12 +31,12 @@ type PrepareRequest struct {
 }
 
 type PreparedImage struct {
-	ID        string    `json:"id"`
-	Filename  string    `json:"filename"`
-	FileURL   string    `json:"file_url"`
-	SizeBytes int64     `json:"size_bytes"`
-	MimeType  string    `json:"mime_type"`
-	SourceURL string    `json:"source_url"`
+	ID        string `json:"id"`
+	Filename  string `json:"filename"`
+	FileURL   string `json:"file_url"`
+	SizeBytes int64  `json:"size_bytes"`
+	MimeType  string `json:"mime_type"`
+	SourceURL string `json:"source_url"`
 	filePath  string
 	dir       string
 	createdAt time.Time

@@ -53,7 +53,16 @@ Sites protegidos por **DRM (Widevine / PlayReady / FairPlay)**, como plataformas
 - Nenhum comando é executado via shell (`exec.CommandContext` com slice de argumentos).
 - Suporta `LOCAL_TOKEN` opcional para exigir o header `X-Local-Token`.
 
-## Testes e CI/CD
+## Testes, Segurança e CI/CD
+
+Este repositório usa **GitHub Actions** com:
+
+- **`backend-ci`:** `gofmt`, `go vet`, `go test -race`, `go build` e `govulncheck`.
+- **`extension-and-assets`:** validação do `manifest.json` (MV3), sintaxe JS, integridade de PNGs (imagens quebradas/corrompidas) e links do README.
+- **`anti-malware-and-sast`:** `security-guard.mjs` (comandos destrutivos, droppers, ofuscação JS e segredos), **Gitleaks**, **Semgrep** e **Trivy**.
+- **`anti-sabotage-pr-guard`:** bloqueia remoção de arquivos críticos ou exclusão em massa em Pull Requests.
+- **`CodeQL`:** análise estática nativa do GitHub para Go e JavaScript.
+- **Dependabot:** PRs semanais para atualizar dependências Go e GitHub Actions.
+- **Proteção da branch `main`:** exige Pull Request com aprovação do `@Doratiotto07` (`CODEOWNERS`), bloqueia force-push e exclusão da branch.
 
 - **Local:** `cd "backend" && go test -v "./..."`
-- **VM Guara.run (sem GitHub Actions):** `.\scripts\run-ci-in-vm.ps1 -NoPush`

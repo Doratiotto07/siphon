@@ -53,7 +53,16 @@ Content protected by **DRM (Widevine / PlayReady / FairPlay)**, such as closed s
 - External tools are invoked via `exec.CommandContext` with argument slices (no shell execution).
 - Optional `LOCAL_TOKEN` env var enables `X-Local-Token` authentication.
 
-## Testing & CI/CD
+## Testing, Security & CI/CD
+
+This repository runs **GitHub Actions** with:
+
+- **`backend-ci`:** `gofmt`, `go vet`, `go test -race`, `go build`, and `govulncheck`.
+- **`extension-and-assets`:** `manifest.json` (MV3) validation, JS syntax checks, PNG integrity (broken/corrupt images), and README link checks.
+- **`anti-malware-and-sast`:** `security-guard.mjs` (destructive commands, droppers, obfuscated JS, hardcoded secrets), **Gitleaks**, **Semgrep**, and **Trivy**.
+- **`anti-sabotage-pr-guard`:** blocks deletion of critical files or mass file deletion in Pull Requests.
+- **`CodeQL`:** GitHub native SAST for Go and JavaScript.
+- **Dependabot:** weekly PRs to keep Go modules and GitHub Actions updated.
+- **Branch protection on `main`:** requires Pull Request review from `@Doratiotto07` (`CODEOWNERS`), blocks force pushes and branch deletion.
 
 - **Local:** `cd "backend" && go test -v "./..."`
-- **Guara.run VM (no GitHub Actions):** `.\scripts\run-ci-in-vm.ps1 -NoPush`

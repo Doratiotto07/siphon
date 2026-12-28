@@ -1,0 +1,185 @@
+name: "Security & CI (GitHub Actions)"
+
+on:
+  push:
+    branches:
+      - "main"
+  pull_request:
+    branches:
+      - "main"
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    name: "backend-ci"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout"
+        uses: "actions/checkout@v4"
+
+      - name: "Setup Go"
+        uses: "actions/setup-go@v5"
+        with:
+          go-version-file: "backend/go.mod"
+          cache-dependency-path: "backend/go.mod"
+
+      - name: "Verificar formatacao (gofmt)"
+        working-directory: "backend"
+        run: |
+          UNFORMATTED="$(gofmt -l ".")"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Arquivos fora do padrao gofmt:" >&2
+            echo "$UNFORMATTED" >&2
+            exit 1
+          fi
+
+      - name: "Rodar go vet"
+        working-directory: "backend"
+        run: 'go vet "./..."'
+
+      - name: "Rodar testes com race detector"
+        working-directory: "backend"
+        run: 'go test -v -race "./..."'
+
+      - name: "Compilar backend Go"
+        working-directory: "backend"
+        run: 'go build -o "bin/server" "./cmd/server"'
+
+      - name: "Escanear vulnerabilidades Go (govulncheck)"
+        working-directory: "backend"
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@latest"
+          govulncheck "./..."
+
+  extension-and-assets:
+    name: "extension-and-assets"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout"
+        uses: "actions/checkout@v4"
+
+      - name: "Setup Node.js"
+        uses: "actions/setup-node@v4"
+        with:
+          node-version: "22"
+
+      - name: "Validar sintaxe JS da extensao"
+        run: |
+          node --check "extension/background/service_worker.js"
+          node --check "extension/content/scanner.js"
+          node --check "extension/content/overlay.js"
+          node --check "extension/popup/popup.js"
+
+      - name: "Rodar guard de imagens quebradas, links e manifest"
+        run: 'node ".github/scripts/security-guard.mjs"'
+
+  anti-malware-and-sast:
+    name: "anti-malware-and-sast"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout completo"
+        uses: "actions/checkout@v4"
+        with:
+          fetch-depth: 0
+
+      - name: "Setup Node.js"
+        uses: "actions/setup-node@v4"
+        with:
+          node-version: "22"
+
+      - name: "Scanner anti-malware, comandos destrutivos e segredos"
+        run: 'node ".github/scripts/security-guard.mjs"'
+
+      - name: "Detectar segredos vazados (Gitleaks OSS)"
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz" -o "/tmp/gitleaks.tar.gz"
+          tar -xzf "/tmp/gitleaks.tar.gz" -C "/tmp" "gitleaks"
+          "/tmp/gitleaks" detect --source "." --verbose --redact
+
+      - name: "Analise estatica SAST (Semgrep OSS)"
+        run: |
+          python3 -m pip install --quiet "semgrep"
+          semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --error --exclude ".github/scripts/security-guard.mjs" "."
+
+      - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
+        uses: "aquasecurity/trivy-action@0.35.0"
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,secret,misconfig"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          ignore-unfixed: true
+
+  anti-sabotage-pr-guard:
+    name: "anti-sabotage-pr-guard"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout completo"
+        uses: "actions/checkout@v4"
+        with:
+          fetch-depth: 0
+
+      - name: "Bloquear exclusao de arquivos criticos ou exclusao em massa"
+        if: "github.event_name == 'pull_request'"
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          HAS_OVERRIDE: "${{ contains(github.event.pull_request.labels.*.name, 'allow-mass-delete') }}"
+        run: |
+          set -euo pipefail
+          DELETED="$(git diff --name-only --diff-filter=D "$BASE_SHA" "$HEAD_SHA" || true)"
+          if [ -z "$DELETED" ]; then
+            echo "Nenhum arquivo apagado neste PR."
+            exit 0
+          fi
+
+          echo "Arquivos apagados neste PR:"
+          echo "$DELETED"
+
+          CRITICAL=(
+            "extension/manifest.json"
+            "backend/go.mod"
+            "backend/cmd/server/main.go"
+            ".github/workflows/security-ci.yml"
+            ".github/CODEOWNERS"
+          )
+          for f in "${CRITICAL[@]}"; do
+            if printf '%s\n' "$DELETED" | grep -Fxq "$f"; then
+              echo "BLOQUEADO: arquivo critico removido ($f)." >&2
+              exit 1
+            fi
+          done
+
+          TOTAL_FILES="$(git ls-tree -r --name-only "$BASE_SHA" | wc -l)"
+          DEL_COUNT="$(printf '%s\n' "$DELETED" | wc -l)"
+          if [ "$HAS_OVERRIDE" != "true" ] && [ "$DEL_COUNT" -ge 10 ]; then
+            echo "BLOQUEADO: PR apaga $DEL_COUNT arquivos de uma vez (limite: 9). Adicione a label 'allow-mass-delete' somente se intencional." >&2
+            exit 1
+          fi
+          PCT=$(( DEL_COUNT * 100 / (TOTAL_FILES > 0 ? TOTAL_FILES : 1) ))
+          if [ "$HAS_OVERRIDE" != "true" ] && [ "$PCT" -ge 30 ]; then
+            echo "BLOQUEADO: PR apaga ${PCT}% do projeto ($DEL_COUNT/$TOTAL_FILES)." >&2
+            exit 1
+          fi
+          echo "OK: exclusoes dentro do limite seguro ($DEL_COUNT/$TOTAL_FILES = ${PCT}%)."
+
+      - name: "Verificar integridade estrutural em push"
+        if: "github.event_name != 'pull_request'"
+        run: |
+          for f in "extension/manifest.json" "backend/go.mod" "backend/cmd/server/main.go" ".github/workflows/security-ci.yml" ".github/CODEOWNERS"; do
+            if [ ! -f "$f" ]; then
+              echo "BLOQUEADO: arquivo critico ausente ($f)." >&2
+              exit 1
+            fi
+          done
+          echo "Arquivos criticos presentes."

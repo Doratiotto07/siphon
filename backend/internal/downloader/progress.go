@@ -19,13 +19,13 @@ const (
 var playlistItemRe = regexp.MustCompile(`(?i)Downloading item (\d+) of (\d+)`)
 
 type ProgressUpdate struct {
-	Stage      string  `json:"stage"`
-	Percent    float64 `json:"percent"`
-	Speed      string  `json:"speed,omitempty"`
-	ETA        string  `json:"eta,omitempty"`
-	ItemIndex  int     `json:"item_index,omitempty"`
-	ItemTotal  int     `json:"item_total,omitempty"`
-	Message    string  `json:"message,omitempty"`
+	Stage     string  `json:"stage"`
+	Percent   float64 `json:"percent"`
+	Speed     string  `json:"speed,omitempty"`
+	ETA       string  `json:"eta,omitempty"`
+	ItemIndex int     `json:"item_index,omitempty"`
+	ItemTotal int     `json:"item_total,omitempty"`
+	Message   string  `json:"message,omitempty"`
 }
 
 const ProgressPrefix = "BVD_PROG:"
