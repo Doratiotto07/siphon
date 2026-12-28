@@ -1,8 +1,8 @@
-# Siphon (Extensão Brave + Backend Go)
+# Siphon (Extensão Manifest V3 + Backend Go)
 
 [Português](README.md) | [English](README.en.md)
 
-Extensão **Manifest V3** para o **Brave** integrada a um backend local em **Go** (`127.0.0.1:8787`) para baixar **vídeos**, **áudios** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` com escolha de **kbps**), **playlists inteiras** (`.zip`) e **imagens** em alta resolução, usando `yt-dlp` e `ffmpeg`.
+Extensão **Manifest V3** (compatível com **Brave, Chrome, Edge, Opera e Vivaldi**) integrada a um backend local em **Go** (`127.0.0.1:8787`) para baixar **vídeos**, **áudios** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` com escolha de **kbps**), **playlists inteiras** (`.zip`) e **imagens** em alta resolução, usando `yt-dlp` e `ffmpeg`.
 
 ## Recursos
 
@@ -13,33 +13,91 @@ Extensão **Manifest V3** para o **Brave** integrada a um backend local em **Go*
 - **Playlists em `.zip`:** detecta playlists de vídeo ou áudio (YouTube, YouTube Music, SoundCloud, Bandcamp, etc.), baixa tudo com progresso por faixa (`Item X/Y`) e entrega um único `.zip`.
 - **Imagens em resolução original:** suporte a `srcset`, upgrade automático para `/originals/` no Pinterest (com fallback) e conversão opcional para `PNG` ou `JPG`.
 
-## Requisitos locais
+## Requisitos (em qualquer PC)
 
-- **Go** `1.24+`
+- **Go** `1.24+` (recomendado `1.27+`)
 - **yt-dlp** no `PATH`
 - **ffmpeg** e **ffprobe** no `PATH`
 
-## Como usar
+Instalação rápida no Windows (`winget`):
 
-### 1. Iniciar o backend em Go
+```cmd
+winget install --id "GoLang.Go" -e
+winget install --id "yt-dlp.yt-dlp" -e
+winget install --id "Gyan.FFmpeg" -e
+```
+
+## Como iniciar o backend em qualquer PC
+
+### Opção 1 — Windows CMD (script universal)
+
+Dentro da pasta do projeto (funciona de qualquer diretório, mesmo com espaços no caminho):
+
+```cmd
+scripts\start-backend.cmd
+```
+
+Ou rodando de fora da pasta do projeto:
+
+```cmd
+"C:\caminho\para\siphon\scripts\start-backend.cmd"
+```
+
+*(Opcional: passar endereço/porta customizados: `scripts\start-backend.cmd "127.0.0.1:8787"`.)*
+
+### Opção 2 — Windows PowerShell (script universal)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\start-backend.ps1"
+```
+
+Ou direto se sua política de execução permitir:
 
 ```powershell
 .\scripts\start-backend.ps1
 ```
 
-Confirme em `http://127.0.0.1:8787/api/v1/health`.
+*(Opcional: `-Addr "127.0.0.1:8787"`.)*
 
-### 2. Carregar a extensão no Brave
+### Opção 3 — Linux / macOS (Bash)
 
-1. Abra `brave://extensions`.
-2. Ative o **Modo do desenvolvedor** (canto superior direito).
-3. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
-4. Fixe o ícone **Siphon** na barra do Brave.
+```bash
+cd "backend" && go run "./cmd/server"
+```
 
-### 3. Baixar mídia
+### Confirmar se o backend está online
+
+```powershell
+# PowerShell
+Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/v1/health"
+```
+
+```cmd
+:: CMD
+curl "http://127.0.0.1:8787/api/v1/health"
+```
+
+## Como instalar a extensão no navegador (Manifest V3)
+
+1. Abra a página de extensões do seu navegador:
+   - **Brave:** `brave://extensions`
+   - **Chrome:** `chrome://extensions`
+   - **Edge:** `edge://extensions`
+   - **Opera:** `opera://extensions`
+   - **Vivaldi:** `vivaldi://extensions`
+2. Ative o **Modo do desenvolvedor** (*Developer mode*).
+3. Clique em **Carregar sem compactação** (*Load unpacked*).
+4. Selecione a pasta **`extension`** dentro do repositório clonado.
+5. Fixe o ícone **Siphon** na barra de ferramentas do navegador.
+
+## Como baixar mídia
 
 - **Direto na página:** clique no botão **Baixar** no vídeo (ou passe o mouse sobre uma imagem), escolha qualidade/formato/kbps e baixe sem sair da página.
-- **Pelo popup:** clique em **Siphon**, clique em **Carregar pagina** (ou cole uma URL) e escolha entre `Videos`, `Audio`, `Playlists` ou `Imagens`.
+- **Pelo popup:** clique em **Siphon**, clique em **Carregar pagina** (ou cole uma URL) e alterne entre `Videos`, `Audio`, `Playlists` ou `Imagens`.
+
+## Para agentes de IA
+
+Leia [AGENTS.md](AGENTS.md) e a skill bilíngue [skills/siphon-install/SKILL.md](skills/siphon-install/SKILL.md) para instalar dependências, iniciar o backend e guiar o usuário passo a passo na instalação da extensão Manifest V3.
 
 ## Limitação conhecida (DRM)
 
@@ -55,7 +113,7 @@ Sites protegidos por **DRM (Widevine / PlayReady / FairPlay)**, como plataformas
 
 ## Testes, Segurança e CI/CD
 
-Este repositório usa **GitHub Actions** com:
+Este repositório usa exclusivamente **GitHub Actions** com:
 
 - **`backend-ci`:** `gofmt`, `go vet`, `go test -race`, `go build` e `govulncheck`.
 - **`extension-and-assets`:** validação do `manifest.json` (MV3), sintaxe JS, integridade de PNGs (imagens quebradas/corrompidas) e links do README.

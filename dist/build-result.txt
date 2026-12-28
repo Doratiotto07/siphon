@@ -1,6 +1,0 @@
-status=success
-timestamp_utc=2026-12-28T19:54:12Z
-source_sha=f493993
-kernel=Linux 6.12.122+deb13-amd64 x86_64 GNU/Linux
-go_version=go version go1.24.4 linux/amd64
-node_version=v26.15.1

@@ -1,0 +1,20 @@
+{
+  "skill_name": "siphon-install",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Acabei de baixar o Siphon no Windows, como ativo o backend no CMD e instalo a extensao no Brave?",
+      "expected_output": "Verifica go, yt-dlp e ffmpeg no PATH, fornece comando com aspas para scripts\\start-backend.cmd, valida http://127.0.0.1:8787/api/v1/health e instrui abrir brave://extensions -> Modo do desenvolvedor -> Carregar sem compactacao -> pasta extension."
+    },
+    {
+      "id": 2,
+      "prompt": "Help me install and start Siphon on Windows PowerShell and load it in Chrome (or Edge).",
+      "expected_output": "Responde em ingles, checa go/yt-dlp/ffmpeg (winget se faltar), inicia via scripts\\start-backend.ps1 com -ExecutionPolicy Bypass, valida /api/v1/health e instrui chrome://extensions ou edge://extensions -> Developer mode -> Load unpacked -> pasta extension."
+    },
+    {
+      "id": 3,
+      "prompt": "Posso carregar o Siphon no Firefox e o que faco se o popup mostrar Offline?",
+      "expected_output": "Explica honestamente que o Siphon e focado em navegadores Chromium com Manifest V3 (Brave, Chrome, Edge, Opera, Vivaldi), orienta manter o backend aberto em 127.0.0.1:8787 e verificar /api/v1/health."
+    }
+  ]
+}

@@ -1,8 +1,8 @@
-# Siphon (Brave Extension + Go Backend)
+# Siphon (Manifest V3 Extension + Go Backend)
 
 [Português](README.md) | [English](README.en.md)
 
-A **Manifest V3** extension for **Brave** paired with a local **Go** backend (`127.0.0.1:8787`) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
+A **Manifest V3** extension (compatible with **Brave, Chrome, Edge, Opera, and Vivaldi**) paired with a local **Go** backend (`127.0.0.1:8787`) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
 
 ## Features
 
@@ -13,33 +13,91 @@ A **Manifest V3** extension for **Brave** paired with a local **Go** backend (`1
 - **Playlists bundled as `.zip`:** detects video and audio playlists (YouTube, YouTube Music, SoundCloud, Bandcamp, etc.), tracks item progress (`Item X/Y`), and downloads a single `.zip` archive.
 - **Original-resolution images:** selects the highest-resolution `srcset` entry, upgrades Pinterest URLs to `/originals/` with safe fallback, and supports optional `PNG` or `JPG` conversion.
 
-## Local requirements
+## Requirements (any PC)
 
-- **Go** `1.24+`
+- **Go** `1.24+` (`1.27+` recommended)
 - **yt-dlp** on your `PATH`
 - **ffmpeg** and **ffprobe** on your `PATH`
 
-## Getting started
+Quick install on Windows (`winget`):
 
-### 1. Start the Go backend
+```cmd
+winget install --id "GoLang.Go" -e
+winget install --id "yt-dlp.yt-dlp" -e
+winget install --id "Gyan.FFmpeg" -e
+```
+
+## How to start the backend on any PC
+
+### Option 1 — Windows CMD (universal script)
+
+From inside the repository folder (works from any directory, including paths with spaces):
+
+```cmd
+scripts\start-backend.cmd
+```
+
+Or from outside the repository:
+
+```cmd
+"C:\path\to\siphon\scripts\start-backend.cmd"
+```
+
+*(Optional custom address/port: `scripts\start-backend.cmd "127.0.0.1:8787"`.)*
+
+### Option 2 — Windows PowerShell (universal script)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\start-backend.ps1"
+```
+
+Or directly if your execution policy allows local scripts:
 
 ```powershell
 .\scripts\start-backend.ps1
 ```
 
-Verify at `http://127.0.0.1:8787/api/v1/health`.
+*(Optional: `-Addr "127.0.0.1:8787"`.)*
 
-### 2. Load the extension in Brave
+### Option 3 — Linux / macOS (Bash)
 
-1. Open `brave://extensions`.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select the `extension/` folder.
-4. Pin **Siphon** to your Brave toolbar.
+```bash
+cd "backend" && go run "./cmd/server"
+```
 
-### 3. Download media
+### Verify the backend is running
+
+```powershell
+# PowerShell
+Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/v1/health"
+```
+
+```cmd
+:: CMD
+curl "http://127.0.0.1:8787/api/v1/health"
+```
+
+## How to install the extension in your browser (Manifest V3)
+
+1. Open your browser's extensions page:
+   - **Brave:** `brave://extensions`
+   - **Chrome:** `chrome://extensions`
+   - **Edge:** `edge://extensions`
+   - **Opera:** `opera://extensions`
+   - **Vivaldi:** `vivaldi://extensions`
+2. Turn on **Developer mode**.
+3. Click **Load unpacked**.
+4. Select the **`extension`** folder inside the cloned repository.
+5. Pin **Siphon** to your browser toolbar.
+
+## How to download media
 
 - **In-page:** click the **Baixar** button on any video (or hover over any image), pick quality/format/kbps, and download without leaving the page.
 - **From the popup:** open **Siphon**, click **Carregar pagina** (or paste a URL), and switch between `Videos`, `Audio`, `Playlists`, or `Images`.
+
+## For AI agents
+
+Read [AGENTS.md](AGENTS.md) and the bilingual skill [skills/siphon-install/SKILL.md](skills/siphon-install/SKILL.md) to install dependencies, start the backend, and guide users through installing the Manifest V3 extension.
 
 ## Known limitation (DRM)
 
@@ -55,7 +113,7 @@ Content protected by **DRM (Widevine / PlayReady / FairPlay)**, such as closed s
 
 ## Testing, Security & CI/CD
 
-This repository runs **GitHub Actions** with:
+This repository runs exclusively on **GitHub Actions** with:
 
 - **`backend-ci`:** `gofmt`, `go vet`, `go test -race`, `go build`, and `govulncheck`.
 - **`extension-and-assets`:** `manifest.json` (MV3) validation, JS syntax checks, PNG integrity (broken/corrupt images), and README link checks.
