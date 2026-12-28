@@ -95,9 +95,40 @@ curl "http://127.0.0.1:8787/api/v1/health"
 - **In-page:** click the **Baixar** button on any video (or hover over any image), pick quality/format/kbps, and download without leaving the page.
 - **From the popup:** open **Siphon**, click **Carregar pagina** (or paste a URL), and switch between `Videos`, `Audio`, `Playlists`, or `Images`.
 
-## For AI agents
+## For AI agents (Skill + MCP)
 
 Read [AGENTS.md](AGENTS.md) and the bilingual skill [skills/siphon-install/SKILL.md](skills/siphon-install/SKILL.md) to install dependencies, start the backend, and guide users through installing the Manifest V3 extension.
+
+### MCP server (`siphon-mcp`)
+
+Siphon ships a zero-dependency **Go MCP server** (JSON-RPC 2.0 over `stdio`) exposing 4 tools:
+
+- `siphon_health` — checks whether the local backend (`127.0.0.1:8787`), `yt-dlp`, and `ffmpeg` are online.
+- `siphon_inspect` — detects videos, audio, playlists, and available quality options for a URL.
+- `siphon_download_media` — downloads video, audio (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` + `kbps`), or full playlists (`.zip`) straight to your Downloads folder.
+- `siphon_download_image` — downloads high-resolution images (auto-upgrades Pinterest URLs to `/originals/`, optional `PNG` or `JPG` conversion).
+
+Build the binary:
+
+```powershell
+cd "backend"
+go build -o "bin\siphon-mcp.exe" "./cmd/mcp"
+```
+
+MCP config (Antigravity, Claude Code, Cursor, Codex):
+
+```json
+{
+  "mcpServers": {
+    "siphon": {
+      "command": "C:/path/to/siphon/backend/bin/siphon-mcp.exe",
+      "env": {
+        "SIPHON_API_URL": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}
+```
 
 ## Known limitation (DRM)
 
