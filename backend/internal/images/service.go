@@ -1,0 +1,313 @@
+package images
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
+)
+
+const maxImageBytes = 35 << 20 // 35 MiB
+
+type PrepareRequest struct {
+	URL         string `json:"url"`
+	FallbackURL string `json:"fallback_url,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Format      string `json:"format,omitempty"` // "original", "png", "jpg"
+	Referer     string `json:"referer,omitempty"`
+	UserAgent   string `json:"user_agent,omitempty"`
+}
+
+type PreparedImage struct {
+	ID        string    `json:"id"`
+	Filename  string    `json:"filename"`
+	FileURL   string    `json:"file_url"`
+	SizeBytes int64     `json:"size_bytes"`
+	MimeType  string    `json:"mime_type"`
+	SourceURL string    `json:"source_url"`
+	filePath  string
+	dir       string
+	createdAt time.Time
+}
+
+type Service struct {
+	baseDir    string
+	ffmpegBin  string
+	validator  *security.URLValidator
+	httpClient *http.Client
+	ttl        time.Duration
+
+	mu    sync.RWMutex
+	items map[string]PreparedImage
+}
+
+func NewService(tempDir, ffmpegBin string, validator *security.URLValidator, ttl time.Duration) *Service {
+	baseDir := filepath.Join(tempDir, "images")
+	_ = os.MkdirAll(baseDir, 0o755)
+	return &Service{
+		baseDir:    baseDir,
+		ffmpegBin:  ffmpegBin,
+		validator:  validator,
+		httpClient: &http.Client{Timeout: 20 * time.Second},
+		ttl:        ttl,
+		items:      make(map[string]PreparedImage),
+	}
+}
+
+func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImage, error) {
+	primaryURL := strings.TrimSpace(req.URL)
+	if primaryURL == "" {
+		return PreparedImage{}, fmt.Errorf("image url is required")
+	}
+
+	candidates := []string{primaryURL}
+	if fb := strings.TrimSpace(req.FallbackURL); fb != "" && fb != primaryURL {
+		candidates = append(candidates, fb)
+	}
+
+	referer := security.SanitizeHeaderValue(req.Referer)
+	userAgent := security.SanitizeHeaderValue(req.UserAgent)
+
+	var body []byte
+	var mimeType string
+	var usedURL string
+	var lastErr error
+
+	for _, candidate := range candidates {
+		if _, err := s.validator.Validate(ctx, candidate); err != nil {
+			lastErr = err
+			continue
+		}
+		data, ct, err := s.fetchImage(ctx, candidate, referer, userAgent)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body = data
+		mimeType = ct
+		usedURL = candidate
+		break
+	}
+	if len(body) == 0 {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("failed to download image")
+		}
+		return PreparedImage{}, lastErr
+	}
+
+	id := newID()
+	dir := filepath.Join(s.baseDir, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return PreparedImage{}, err
+	}
+
+	origExt := ExtFromMimeOrURL(mimeType, usedURL)
+	rawPath := filepath.Join(dir, "raw."+origExt)
+	if err := os.WriteFile(rawPath, body, 0o644); err != nil {
+		_ = os.RemoveAll(dir)
+		return PreparedImage{}, err
+	}
+
+	targetFmt := NormalizeFormat(req.Format)
+	finalPath := rawPath
+	finalExt := origExt
+	finalMime := mimeType
+
+	if (targetFmt == "png" || targetFmt == "jpg") && targetFmt != origExt && !(targetFmt == "jpg" && origExt == "jpeg") {
+		if s.ffmpegBin == "" {
+			_ = os.RemoveAll(dir)
+			return PreparedImage{}, fmt.Errorf("ffmpeg indisponivel para conversao de imagem")
+		}
+		convPath := filepath.Join(dir, "converted."+targetFmt)
+		cmd := exec.CommandContext(ctx, s.ffmpegBin, "-y", "-loglevel", "error", "-i", rawPath, convPath)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			_ = os.RemoveAll(dir)
+			return PreparedImage{}, fmt.Errorf("falha ao converter imagem: %s", strings.TrimSpace(stderr.String()))
+		}
+		_ = os.Remove(rawPath)
+		finalPath = convPath
+		finalExt = targetFmt
+		if targetFmt == "png" {
+			finalMime = "image/png"
+		} else {
+			finalMime = "image/jpeg"
+		}
+	}
+
+	stat, err := os.Stat(finalPath)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return PreparedImage{}, err
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = titleFromImageURL(usedURL)
+	}
+	filename := security.SanitizeFilename(title, finalExt)
+
+	item := PreparedImage{
+		ID:        id,
+		Filename:  filename,
+		FileURL:   "/api/v1/images/" + id + "/file",
+		SizeBytes: stat.Size(),
+		MimeType:  finalMime,
+		SourceURL: usedURL,
+		filePath:  finalPath,
+		dir:       dir,
+		createdAt: time.Now(),
+	}
+
+	s.mu.Lock()
+	s.items[id] = item
+	s.mu.Unlock()
+	return item, nil
+}
+
+func (s *Service) OpenFile(id string) (*os.File, PreparedImage, func(), error) {
+	s.mu.RLock()
+	item, ok := s.items[id]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, PreparedImage{}, nil, fmt.Errorf("image not found")
+	}
+	f, err := os.Open(item.filePath)
+	if err != nil {
+		return nil, PreparedImage{}, nil, err
+	}
+	cleanup := func() {
+		go func() {
+			time.Sleep(30 * time.Second)
+			_ = os.RemoveAll(item.dir)
+		}()
+	}
+	return f, item, cleanup, nil
+}
+
+func (s *Service) CleanupExpired() {
+	cutoff := time.Now().Add(-s.ttl)
+	var dirs []string
+	s.mu.Lock()
+	for id, item := range s.items {
+		if item.createdAt.Before(cutoff) {
+			dirs = append(dirs, item.dir)
+			delete(s.items, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, d := range dirs {
+		_ = os.RemoveAll(d)
+	}
+}
+
+func (s *Service) fetchImage(ctx context.Context, rawURL, referer, userAgent string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, "", fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
+
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if ct != "" && !strings.HasPrefix(ct, "image/") && ct != "application/octet-stream" {
+		return nil, "", fmt.Errorf("URL did not return an image (Content-Type: %s)", ct)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > maxImageBytes {
+		return nil, "", fmt.Errorf("image exceeds maximum allowed size (35 MiB)")
+	}
+	if ct == "" || ct == "application/octet-stream" {
+		ct = http.DetectContentType(data)
+	}
+	return data, ct, nil
+}
+
+func NormalizeFormat(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "png":
+		return "png"
+	case "jpg", "jpeg":
+		return "jpg"
+	default:
+		return "original"
+	}
+}
+
+func ExtFromMimeOrURL(mimeType, rawURL string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0])) {
+	case "image/png":
+		return "png"
+	case "image/webp":
+		return "webp"
+	case "image/gif":
+		return "gif"
+	case "image/avif":
+		return "avif"
+	case "image/jpeg", "image/jpg":
+		return "jpg"
+	}
+	parsed, err := url.Parse(rawURL)
+	if err == nil {
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(parsed.Path), "."))
+		switch ext {
+		case "png", "webp", "gif", "avif", "jpg", "jpeg":
+			if ext == "jpeg" {
+				return "jpg"
+			}
+			return ext
+		}
+	}
+	return "jpg"
+}
+
+func titleFromImageURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "imagem"
+	}
+	base := filepath.Base(parsed.Path)
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	if base == "" || base == "." || base == "/" {
+		return "imagem"
+	}
+	return base
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

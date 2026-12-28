@@ -1,0 +1,119 @@
+package detector
+
+import "testing"
+
+func TestParseYTDLPJSONSelectsBestResolutionAndThumb(t *testing.T) {
+	raw := []byte(`{
+		"title": "Demo 4K",
+		"webpage_url": "https://example.com/watch/1",
+		"duration": 185,
+		"ext": "webm",
+		"thumbnail": "https://cdn.example.com/small.jpg",
+		"thumbnails": [
+			{"url": "https://cdn.example.com/sm.jpg", "width": 320, "height": 180},
+			{"url": "https://cdn.example.com/hd.jpg", "width": 1280, "height": 720}
+		],
+		"formats": [
+			{"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "width": 640, "height": 360, "fps": 30, "tbr": 500},
+			{"format_id": "137", "vcodec": "avc1", "acodec": "none", "width": 1920, "height": 1080, "fps": 60, "tbr": 4200},
+			{"format_id": "313", "vcodec": "vp9", "acodec": "none", "width": 3840, "height": 2160, "fps": 30, "tbr": 12000}
+		]
+	}`)
+
+	items, err := ParseYTDLPJSON(raw, "https://example.com/watch/1", "", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	got := items[0]
+	if got.Height != 2160 || got.BestResolution != "2160p 4K" {
+		t.Fatalf("expected 2160p 4K, got height=%d label=%q", got.Height, got.BestResolution)
+	}
+	if got.RawThumbURL != "https://cdn.example.com/hd.jpg" {
+		t.Fatalf("expected best thumbnail, got %q", got.RawThumbURL)
+	}
+	if got.DRMProtected {
+		t.Fatal("expected DRMProtected=false")
+	}
+	if len(got.Qualities) < 6 || got.Qualities[0].ID != "best" || got.Qualities[1].ID != "2160" || got.Qualities[len(got.Qualities)-1].ID != "audio-opus" {
+		t.Fatalf("unexpected quality options: %+v", got.Qualities)
+	}
+}
+
+func TestParseYTDLPPlaylistAndAudioOnly(t *testing.T) {
+	playlistJSON := []byte(`{
+		"_type": "playlist",
+		"title": "Rock Classics",
+		"webpage_url": "https://example.com/playlist?list=PL123",
+		"entries": [
+			{
+				"title": "Track 1",
+				"url": "https://example.com/watch?v=1",
+				"duration": 210,
+				"formats": [{"format_id": "251", "vcodec": "none", "acodec": "opus"}]
+			},
+			{
+				"title": "Track 2",
+				"url": "https://example.com/watch?v=2",
+				"duration": 180,
+				"formats": [{"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "height": 720}]
+			}
+		]
+	}`)
+
+	items, err := ParseYTDLPJSON(playlistJSON, "https://example.com/playlist?list=PL123", "", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 1 playlist + 2 entries, got %d", len(items))
+	}
+	if !items[0].IsPlaylist || items[0].ItemCount != 2 || items[0].Ext != "zip" {
+		t.Fatalf("unexpected playlist item: %+v", items[0])
+	}
+	if !items[1].IsAudioOnly || items[1].Ext != "mp3" || items[1].Qualities[0].ID != "audio-mp3" {
+		t.Fatalf("expected track 1 audio-only mp3, got %+v", items[1])
+	}
+	if items[2].IsAudioOnly || items[2].Height != 720 {
+		t.Fatalf("expected track 2 video 720p, got %+v", items[2])
+	}
+}
+
+func TestParseYTDLPJSONDetectsAllDRM(t *testing.T) {
+	raw := []byte(`{
+		"title": "Protected",
+		"webpage_url": "https://example.com/drm",
+		"formats": [
+			{"format_id": "1", "vcodec": "avc1", "height": 1080, "has_drm": true}
+		]
+	}`)
+
+	items, err := ParseYTDLPJSON(raw, "https://example.com/drm", "", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !items[0].DRMProtected || items[0].BestResolution != "DRM" {
+		t.Fatalf("expected DRMProtected=true and label=DRM, got %+v", items[0])
+	}
+}
+
+func TestFilterCandidatesRemovesSegmentsAndDupes(t *testing.T) {
+	in := []Candidate{
+		{URL: "https://cdn.example.com/video/seg-1.ts", MimeType: "video/mp2t"},
+		{URL: "https://cdn.example.com/video/chunk.m4s", MimeType: "video/mp4"},
+		{URL: "https://cdn.example.com/video/init.mp4", MimeType: "video/mp4"},
+		{URL: "https://cdn.example.com/video/master.m3u8", MimeType: "application/vnd.apple.mpegurl"},
+		{URL: "https://cdn.example.com/video/master.m3u8", MimeType: "application/vnd.apple.mpegurl"},
+		{URL: "https://cdn.example.com/video/clip.mp4", MimeType: "video/mp4"},
+	}
+
+	got := FilterCandidates(in)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 filtered candidates, got %d: %+v", len(got), got)
+	}
+	if got[0].URL != "https://cdn.example.com/video/master.m3u8" || got[1].URL != "https://cdn.example.com/video/clip.mp4" {
+		t.Fatalf("unexpected candidates: %+v", got)
+	}
+}

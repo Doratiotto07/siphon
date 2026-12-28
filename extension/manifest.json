@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "VideoGrab (Brave + Go)",
+  "version": "1.0.0",
+  "description": "Carrega a pagina atual ou qualquer URL, identifica videos disponiveis com miniatura e baixa na melhor qualidade pelo backend local em Go.",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "webRequest",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background/service_worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/overlay.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "VideoGrab",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

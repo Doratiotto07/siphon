@@ -1,0 +1,4 @@
+backend/bin/
+*.exe
+*.tar.gz
+.env

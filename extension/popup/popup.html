@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VideoGrab</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/>
+        <path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/>
+      </svg>
+      <h1>VideoGrab</h1>
+    </div>
+    <span id="backend-status" class="status-pill status-checking" role="status" aria-live="polite">
+      Verificando
+    </span>
+  </header>
+
+  <main class="main">
+    <section class="loader-panel" aria-labelledby="url-label">
+      <label id="url-label" class="field-label" for="url-input">Pagina ou link do video</label>
+      <form id="load-form" class="load-form">
+        <input
+          id="url-input"
+          class="url-input"
+          type="url"
+          placeholder="https://..."
+          autocomplete="off"
+          spellcheck="false"
+          required
+        >
+        <button id="load-btn" class="btn btn-primary" type="submit">
+          Carregar pagina
+        </button>
+      </form>
+      <label class="checkbox-row" for="playlist-toggle">
+        <input id="playlist-toggle" type="checkbox">
+        <span>Detectar playlist inteira (baixa em .zip)</span>
+      </label>
+      <p id="offline-hint" class="offline-hint" hidden>
+        Backend Go offline em <code>127.0.0.1:8787</code>. Inicie com <code>.\scripts\start-backend.ps1</code>.
+      </p>
+    </section>
+
+    <section class="results-section" aria-live="polite">
+      <div id="state-loading" class="state-box" hidden role="status">
+        <div class="loading-bar" aria-hidden="true"></div>
+        <p class="state-title">Identificando videos na pagina...</p>
+        <p class="state-text">Analisando extrator e streams HLS/DASH/MP4.</p>
+      </div>
+
+      <div id="state-error" class="state-box state-error" hidden role="alert">
+        <p id="error-title" class="state-title">Nao foi possivel carregar</p>
+        <p id="error-text" class="state-text"></p>
+      </div>
+
+      <div id="state-empty" class="state-box">
+        <p class="state-title">Pronto para identificar videos</p>
+        <p class="state-text">Clique em <strong>Carregar pagina</strong> ou cole um link acima. Se for um player HLS/MP4, de play no video antes de carregar.</p>
+      </div>
+
+      <div id="warning-banner" class="warning-banner" hidden role="status"></div>
+      <div id="filter-tabs" class="filter-tabs" role="tablist" aria-label="Tipo de midia" hidden>
+        <button type="button" class="filter-tab is-active" data-filter="all" role="tab" aria-selected="true">Todos</button>
+        <button type="button" class="filter-tab" data-filter="videos" role="tab" aria-selected="false">Videos</button>
+        <button type="button" class="filter-tab" data-filter="audio" role="tab" aria-selected="false">Audio</button>
+        <button type="button" class="filter-tab" data-filter="playlists" role="tab" aria-selected="false">Playlists</button>
+        <button type="button" class="filter-tab" data-filter="images" role="tab" aria-selected="false">Imagens</button>
+      </div>
+      <div id="video-list" class="video-list" hidden></div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

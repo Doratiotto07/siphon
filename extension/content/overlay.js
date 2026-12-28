@@ -1,0 +1,1216 @@
+(() => {
+  if (window.__videoGrabOverlayLoaded) return;
+  window.__videoGrabOverlayLoaded = true;
+
+  const MIN_WIDTH = 180;
+  const MIN_HEIGHT = 120;
+  const MIN_IMG_WIDTH = 180;
+  const MIN_IMG_HEIGHT = 140;
+  const MIN_IMG_NATURAL = 200;
+  const INSET = 12;
+
+  const entries = new Map(); // element (video or img) -> { el, kind, host, button, shadow, wrap, panel, panelContent }
+  let openEntry = null;
+  let hoveredImage = null;
+  let activePolls = new Map();
+  let lastUrl = window.location.href;
+  let rafPending = false;
+
+  const OVERLAY_CSS = `
+    :host {
+      all: initial;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    .vg-wrap {
+      position: fixed;
+      z-index: 2147483640;
+      pointer-events: none;
+    }
+    .vg-trigger {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 11px 0 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(20, 22, 26, 0.88);
+      color: #f3f4f6;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(6px);
+      transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+    }
+    .vg-trigger:hover {
+      background: #f97316;
+      border-color: #f97316;
+      color: #111317;
+    }
+    .vg-trigger:focus-visible {
+      outline: 2px solid #f97316;
+      outline-offset: 2px;
+    }
+    .vg-dot {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      display: block;
+    }
+    .vg-panel {
+      pointer-events: auto;
+      position: fixed;
+      z-index: 2147483645;
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      max-height: min(520px, calc(100vh - 24px));
+      overflow-y: auto;
+      border-radius: 12px;
+      border: 1px solid #2c333e;
+      background: #14161a;
+      color: #f3f4f6;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
+      padding: 12px;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    .vg-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 9px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid #2c333e;
+    }
+    .vg-panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f3f4f6;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .vg-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .vg-icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid #2c333e;
+      background: #1c2026;
+      color: #d1d5db;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .vg-icon-btn:hover {
+      background: #282f3a;
+      color: #f9fafb;
+    }
+    .vg-icon-btn:focus-visible {
+      outline: 2px solid #f97316;
+      outline-offset: 2px;
+    }
+    .vg-state {
+      padding: 14px 10px;
+      border-radius: 8px;
+      border: 1px solid #2c333e;
+      background: #1c2026;
+      text-align: center;
+      color: #b0b9c6;
+      font-size: 12px;
+    }
+    .vg-state-err {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fecaca;
+    }
+    .vg-state code {
+      color: #fff;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+    }
+    .vg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .vg-card {
+      border: 1px solid #2c333e;
+      border-radius: 10px;
+      background: #1c2026;
+      overflow: hidden;
+    }
+    .vg-thumb-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #0d0f12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #8490a0;
+      font-size: 11.5px;
+      overflow: hidden;
+    }
+    .vg-thumb-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .vg-thumb-img-contain {
+      object-fit: contain;
+    }
+    .vg-badge {
+      position: absolute;
+      top: 7px;
+      left: 7px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(17, 19, 23, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f9fafb;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .vg-badge-drm {
+      background: rgba(153, 27, 27, 0.92);
+      border-color: rgba(248, 113, 113, 0.45);
+    }
+    .vg-duration {
+      position: absolute;
+      right: 7px;
+      bottom: 7px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: rgba(17, 19, 23, 0.9);
+      color: #f3f4f6;
+      font-size: 10.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .vg-card-body {
+      padding: 9px 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .vg-video-title {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #f3f4f6;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .vg-meta {
+      font-size: 11px;
+      color: #b0b9c6;
+    }
+    .vg-note {
+      margin: 0;
+      font-size: 11px;
+      color: #fca5a5;
+    }
+    .vg-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: #b0b9c6;
+      margin-bottom: 3px;
+    }
+    .vg-select {
+      width: 100%;
+      height: 32px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid #384150;
+      background: #14161a;
+      color: #f3f4f6;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .vg-select:focus-visible {
+      outline: 2px solid #f97316;
+      outline-offset: 1px;
+    }
+    .vg-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .vg-btn {
+      flex: 1;
+      height: 33px;
+      padding: 0 11px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .vg-btn:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    .vg-btn:focus-visible {
+      outline: 2px solid #f97316;
+      outline-offset: 2px;
+    }
+    .vg-btn-primary {
+      background: #f97316;
+      color: #111317;
+    }
+    .vg-btn-primary:hover:not(:disabled) {
+      background: #fb923c;
+    }
+    .vg-btn-secondary {
+      flex: 0 0 auto;
+      background: #232830;
+      border-color: #384150;
+      color: #f3f4f6;
+    }
+    .vg-btn-secondary:hover:not(:disabled) {
+      border-color: #556173;
+    }
+    .vg-btn-cancel {
+      flex: 0 0 auto;
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.42);
+      color: #fca5a5;
+    }
+    .vg-btn-cancel:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.26);
+    }
+    .vg-progress {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .vg-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: #2b313c;
+      overflow: hidden;
+    }
+    .vg-fill {
+      height: 100%;
+      width: 0%;
+      background: #f97316;
+      transition: width 160ms linear;
+    }
+    .vg-prog-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: #b0b9c6;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .vg-trigger, .vg-fill { transition: none; }
+    }
+  `;
+
+  function absoluteUrl(raw) {
+    if (!raw || raw.startsWith("blob:") || raw.startsWith("data:")) return "";
+    try {
+      const resolved = new URL(raw, window.location.href).href;
+      return resolved.startsWith("http://") || resolved.startsWith("https://") ? resolved : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function metaContent(selector) {
+    const el = document.querySelector(selector);
+    return el ? (el.getAttribute("content") || "").trim() : "";
+  }
+
+  function formatDuration(sec) {
+    const total = Math.floor(Number(sec) || 0);
+    if (total <= 0) return "";
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function formatSourceType(sourceType) {
+    if (sourceType === "playlist") return "Playlist (.zip)";
+    if (sourceType === "hls") return "HLS (.m3u8)";
+    if (sourceType === "dash") return "DASH (.mpd)";
+    if (sourceType === "ytdlp") return "Extrator universal";
+    return "Video direto";
+  }
+
+  function collectCandidates(clickedVideo) {
+    const pageTitle = (metaContent('meta[property="og:title"]') || document.title || "").trim();
+    const ogImage = absoluteUrl(metaContent('meta[property="og:image"]'));
+    const candidates = [];
+    const seen = new Set();
+
+    function addFromVideo(v) {
+      const poster = absoluteUrl(v.getAttribute("poster")) || ogImage;
+      const width = v.videoWidth || 0;
+      const height = v.videoHeight || 0;
+      const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const hasDRM = Boolean(v.mediaKeys);
+      const urls = [];
+      const src = absoluteUrl(v.currentSrc || v.getAttribute("src"));
+      if (src) urls.push(src);
+      for (const s of Array.from(v.querySelectorAll("source"))) {
+        const u = absoluteUrl(s.getAttribute("src"));
+        if (u) urls.push(u);
+      }
+      if (hasDRM && urls.length === 0) {
+        candidates.push({
+          url: window.location.href,
+          title: pageTitle || "Video protegido",
+          poster,
+          width,
+          height,
+          duration_sec: duration,
+          drm_protected: true
+        });
+        return;
+      }
+      for (const u of urls) {
+        if (seen.has(u)) continue;
+        seen.add(u);
+        const lower = u.toLowerCase();
+        candidates.push({
+          url: u,
+          title: pageTitle,
+          poster,
+          width,
+          height,
+          duration_sec: duration,
+          drm_protected: hasDRM,
+          source_type: lower.includes(".m3u8") ? "hls" : lower.includes(".mpd") ? "dash" : "direct"
+        });
+      }
+    }
+
+    if (clickedVideo) addFromVideo(clickedVideo);
+    for (const v of Array.from(document.querySelectorAll("video"))) {
+      if (v !== clickedVideo) addFromVideo(v);
+    }
+
+    return {
+      page_url: window.location.href,
+      page_title: pageTitle,
+      referer: window.location.href,
+      user_agent: navigator.userAgent,
+      candidates
+    };
+  }
+
+  function pickBestSrcset(img) {
+    const raw = (img.getAttribute("srcset") || "").trim();
+    if (!raw) return absoluteUrl(img.currentSrc || img.getAttribute("src"));
+    let bestUrl = absoluteUrl(img.currentSrc || img.getAttribute("src"));
+    let bestScore = -1;
+    for (const part of raw.split(",")) {
+      const tokens = part.trim().split(/\s+/);
+      const u = absoluteUrl(tokens[0]);
+      if (!u) continue;
+      let score = 1;
+      const desc = tokens[1] || "";
+      if (desc.endsWith("w")) score = parseFloat(desc) || 1;
+      else if (desc.endsWith("x")) score = (parseFloat(desc) || 1) * 1000;
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = u;
+      }
+    }
+    return bestUrl;
+  }
+
+  function upgradePinterestUrl(rawUrl) {
+    if (!rawUrl || !rawUrl.includes("i.pinimg.com/")) return "";
+    if (rawUrl.includes("/originals/")) return "";
+    return rawUrl.replace(/\/(236x|474x|564x|736x|1200x)\//, "/originals/");
+  }
+
+  function isImageEligible(img) {
+    if (!img || !img.isConnected) return false;
+    const natW = img.naturalWidth || 0;
+    const natH = img.naturalHeight || 0;
+    if (natW < MIN_IMG_NATURAL || natH < 120) return false;
+    const url = absoluteUrl(img.currentSrc || img.getAttribute("src"));
+    if (!url) return false;
+    const style = window.getComputedStyle(img);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
+      return false;
+    }
+    const rect = img.getBoundingClientRect();
+    if (rect.width < MIN_IMG_WIDTH || rect.height < MIN_IMG_HEIGHT) return false;
+    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+      return false;
+    }
+    return true;
+  }
+
+  function isVideoEligible(video) {
+    if (!video || !video.isConnected) return false;
+    const style = window.getComputedStyle(video);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
+      return false;
+    }
+    const rect = video.getBoundingClientRect();
+    if (rect.width < MIN_WIDTH || rect.height < MIN_HEIGHT) return false;
+    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+      return false;
+    }
+    return true;
+  }
+
+  function createPanel(entry) {
+    const panel = document.createElement("div");
+    panel.className = "vg-panel";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "VideoGrab opcoes de video");
+
+    const head = document.createElement("div");
+    head.className = "vg-panel-head";
+
+    const title = document.createElement("div");
+    title.className = "vg-panel-title";
+    title.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg><span>VideoGrab</span>`;
+
+    const actions = document.createElement("div");
+    actions.className = "vg-head-actions";
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "vg-icon-btn";
+    refreshBtn.title = "Recarregar videos";
+    refreshBtn.setAttribute("aria-label", "Recarregar videos");
+    refreshBtn.textContent = "↻";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "vg-icon-btn";
+    closeBtn.title = "Fechar";
+    closeBtn.setAttribute("aria-label", "Fechar");
+    closeBtn.textContent = "×";
+
+    actions.append(refreshBtn, closeBtn);
+    head.append(title, actions);
+
+    const content = document.createElement("div");
+    panel.append(head, content);
+
+    panel.addEventListener("click", (e) => e.stopPropagation());
+    panel.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    closeBtn.addEventListener("click", () => closePanel());
+    refreshBtn.addEventListener("click", () => {
+      if (entry.kind === "image") {
+        void loadImageForEntry(entry, content);
+      } else {
+        void loadVideosForEntry(entry, content);
+      }
+    });
+
+    entry.panel = panel;
+    entry.panelContent = content;
+    entry.shadow.appendChild(panel);
+    positionPanel(entry);
+    if (entry.kind === "image") {
+      void loadImageForEntry(entry, content);
+    } else {
+      void loadVideosForEntry(entry, content);
+    }
+  }
+
+  function positionPanel(entry) {
+    if (!entry.panel) return;
+    const btnRect = entry.button.getBoundingClientRect();
+    const panelWidth = Math.min(340, window.innerWidth - 24);
+    let left = btnRect.right - panelWidth;
+    if (left < 12) left = 12;
+    if (left + panelWidth > window.innerWidth - 12) {
+      left = window.innerWidth - panelWidth - 12;
+    }
+    let top = btnRect.bottom + 8;
+    const maxBottom = window.innerHeight - 12;
+    if (top + 280 > maxBottom && btnRect.top > 300) {
+      top = Math.max(12, btnRect.top - 300);
+    }
+    entry.panel.style.left = `${Math.round(left)}px`;
+    entry.panel.style.top = `${Math.round(top)}px`;
+  }
+
+  function closePanel() {
+    if (!openEntry) return;
+    if (openEntry.panel) {
+      openEntry.panel.remove();
+      openEntry.panel = null;
+      openEntry.panelContent = null;
+    }
+    openEntry = null;
+  }
+
+  function sendMessage(msg) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (response) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+          } else {
+            resolve(response || { ok: false, error: "Sem resposta da extensao." });
+          }
+        });
+      } catch (err) {
+        resolve({ ok: false, error: err.message });
+      }
+    });
+  }
+
+  async function loadImageForEntry(entry, container) {
+    const imgEl = entry.el;
+    const fallbackUrl = pickBestSrcset(imgEl) || absoluteUrl(imgEl.currentSrc || imgEl.getAttribute("src"));
+    const upgradedUrl = upgradePinterestUrl(fallbackUrl);
+    const primaryUrl = upgradedUrl || fallbackUrl;
+    const title = (imgEl.getAttribute("alt") || document.title || "imagem").trim().slice(0, 120);
+    const natW = imgEl.naturalWidth || 0;
+    const natH = imgEl.naturalHeight || 0;
+
+    container.innerHTML = "";
+    const card = document.createElement("div");
+    card.className = "vg-card";
+
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "vg-thumb-wrap";
+    thumbWrap.textContent = "Carregando previa...";
+
+    const badge = document.createElement("span");
+    badge.className = "vg-badge";
+    badge.textContent = natW > 0 && natH > 0 ? `${natW}x${natH}` : "Imagem";
+    thumbWrap.appendChild(badge);
+
+    sendMessage({ type: "API_IMAGE_PREVIEW", url: fallbackUrl }).then((res) => {
+      if (!thumbWrap.isConnected) return;
+      if (res.ok && res.dataUrl) {
+        thumbWrap.textContent = "";
+        const preview = document.createElement("img");
+        preview.className = "vg-thumb-img vg-thumb-img-contain";
+        preview.src = res.dataUrl;
+        preview.alt = title;
+        thumbWrap.append(preview, badge);
+      } else {
+        thumbWrap.textContent = "Sem previa";
+        thumbWrap.appendChild(badge);
+      }
+    });
+
+    const body = document.createElement("div");
+    body.className = "vg-card-body";
+
+    const titleEl = document.createElement("p");
+    titleEl.className = "vg-video-title";
+    titleEl.textContent = title || "Imagem detectada";
+    body.appendChild(titleEl);
+
+    const meta = document.createElement("div");
+    meta.className = "vg-meta";
+    meta.textContent = upgradedUrl ? "Imagem · Versao original (Pinterest)" : "Imagem · Maior resolucao detectada";
+    body.appendChild(meta);
+
+    const selectWrap = document.createElement("div");
+    const label = document.createElement("label");
+    label.className = "vg-label";
+    label.textContent = "Formato";
+    const select = document.createElement("select");
+    select.className = "vg-select";
+    for (const [val, lbl] of [["original", "Original (sem conversao)"], ["png", "Converter para PNG"], ["jpg", "Converter para JPG"]]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      select.appendChild(opt);
+    }
+    selectWrap.append(label, select);
+    body.appendChild(selectWrap);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "vg-meta";
+    statusLine.hidden = true;
+    body.appendChild(statusLine);
+
+    const actions = document.createElement("div");
+    actions.className = "vg-actions";
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "vg-btn vg-btn-primary";
+    dlBtn.textContent = "Baixar imagem";
+
+    dlBtn.addEventListener("click", async () => {
+      dlBtn.disabled = true;
+      dlBtn.textContent = "Preparando...";
+      statusLine.hidden = true;
+      const res = await sendMessage({
+        type: "API_PREPARE_IMAGE",
+        payload: {
+          url: primaryUrl,
+          fallback_url: upgradedUrl ? fallbackUrl : "",
+          title,
+          format: select.value || "original",
+          referer: window.location.href,
+          user_agent: navigator.userAgent
+        }
+      });
+      if (!res.ok || !res.data || !res.data.file_url) {
+        statusLine.hidden = false;
+        statusLine.textContent = `Erro: ${res.error || "Falha ao baixar imagem"}`;
+        dlBtn.disabled = false;
+        dlBtn.textContent = "Tentar novamente";
+        return;
+      }
+      await sendMessage({
+        type: "TRIGGER_DOWNLOAD",
+        url: res.data.file_url,
+        filename: res.data.filename || undefined
+      });
+      statusLine.hidden = false;
+      statusLine.textContent = `Salvo em Downloads: ${res.data.filename}`;
+      dlBtn.disabled = false;
+      dlBtn.textContent = "Baixar novamente";
+    });
+
+    actions.appendChild(dlBtn);
+    body.appendChild(actions);
+    card.append(thumbWrap, body);
+    container.appendChild(card);
+  }
+
+  async function loadVideosForEntry(entry, container) {
+    container.innerHTML = `<div class="vg-state" role="status">Identificando videos e qualidades disponiveis...</div>`;
+
+    const health = await sendMessage({ type: "API_HEALTH" });
+    if (!health.ok) {
+      container.innerHTML = `<div class="vg-state vg-state-err" role="alert">Backend Go offline em <code>127.0.0.1:8787</code>.<br>Inicie com <code>.\\scripts\\start-backend.ps1</code></div>`;
+      return;
+    }
+
+    const payload = collectCandidates(entry.el);
+    const res = await sendMessage({ type: "API_INSPECT", payload });
+    if (!res.ok) {
+      container.innerHTML = `<div class="vg-state vg-state-err" role="alert">${escapeHtml(res.error || "Erro ao inspecionar pagina.")}</div>`;
+      return;
+    }
+
+    const videos = (res.data && Array.isArray(res.data.videos)) ? res.data.videos : [];
+    if (videos.length === 0) {
+      const msg = (res.data && res.data.warning) || "Nenhum video detectado ainda. De play no video e clique em recarregar.";
+      container.innerHTML = `<div class="vg-state">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "vg-list";
+    for (const v of videos) {
+      list.appendChild(createVideoCard(v));
+    }
+    container.innerHTML = "";
+    container.appendChild(list);
+  }
+
+  function createVideoCard(video) {
+    const card = document.createElement("div");
+    card.className = "vg-card";
+
+    const thumbWrap = document.createElement("div");
+    thumbWrap.className = "vg-thumb-wrap";
+    thumbWrap.textContent = "Carregando miniatura...";
+
+    if (video.thumbnail_url) {
+      sendMessage({ type: "API_THUMB", thumbPath: video.thumbnail_url }).then((res) => {
+        if (!thumbWrap.isConnected) return;
+        if (res.ok && res.dataUrl) {
+          thumbWrap.textContent = "";
+          const img = document.createElement("img");
+          img.className = "vg-thumb-img";
+          img.src = res.dataUrl;
+          img.alt = video.title || "Miniatura do video";
+          thumbWrap.prepend(img);
+          thumbWrap.appendChild(badge);
+          if (durEl) thumbWrap.appendChild(durEl);
+        } else {
+          thumbWrap.textContent = "Sem miniatura";
+          thumbWrap.appendChild(badge);
+          if (durEl) thumbWrap.appendChild(durEl);
+        }
+      });
+    } else {
+      thumbWrap.textContent = "Sem miniatura";
+    }
+
+    const badge = document.createElement("span");
+    badge.className = video.drm_protected ? "vg-badge vg-badge-drm" : "vg-badge";
+    badge.textContent = video.best_resolution || "Melhor qualidade";
+    thumbWrap.appendChild(badge);
+
+    let durEl = null;
+    const dur = formatDuration(video.duration_sec);
+    if (dur) {
+      durEl = document.createElement("span");
+      durEl.className = "vg-duration";
+      durEl.textContent = dur;
+      thumbWrap.appendChild(durEl);
+    }
+
+    const body = document.createElement("div");
+    body.className = "vg-card-body";
+
+    const title = document.createElement("p");
+    title.className = "vg-video-title";
+    title.textContent = video.title || "Video detectado";
+    body.appendChild(title);
+
+    const meta = document.createElement("div");
+    meta.className = "vg-meta";
+    meta.textContent = `${formatSourceType(video.source_type)} · ${String(video.ext || "mp4").toUpperCase()}`;
+    body.appendChild(meta);
+
+    if (video.note) {
+      const note = document.createElement("p");
+      note.className = "vg-note";
+      note.textContent = video.note;
+      body.appendChild(note);
+    }
+
+    const selectWrap = document.createElement("div");
+    const selectId = `vg-q-${video.id}`;
+    const label = document.createElement("label");
+    label.className = "vg-label";
+    label.setAttribute("for", selectId);
+    label.textContent = "Qualidade";
+
+    const select = document.createElement("select");
+    select.id = selectId;
+    select.className = "vg-select";
+    const qualities = Array.isArray(video.qualities) && video.qualities.length > 0
+      ? video.qualities
+      : [
+          { id: "best", label: `Melhor qualidade (${video.best_resolution || "auto"})` },
+          { id: "audio-mp3", label: "Audio MP3", audio_only: true },
+          { id: "audio-wav", label: "Audio WAV (sem perda)", audio_only: true },
+          { id: "audio-flac", label: "Audio FLAC (sem perda)", audio_only: true },
+          { id: "audio-m4a", label: "Audio M4A", audio_only: true },
+          { id: "audio-opus", label: "Audio OPUS", audio_only: true }
+        ];
+
+    for (const q of qualities) {
+      const opt = document.createElement("option");
+      opt.value = q.id;
+      opt.textContent = q.label;
+      select.appendChild(opt);
+    }
+    select.disabled = Boolean(video.drm_protected);
+    selectWrap.append(label, select);
+    body.appendChild(selectWrap);
+
+    const brWrap = document.createElement("div");
+    const brId = `vg-br-${video.id}`;
+    const brLabel = document.createElement("label");
+    brLabel.className = "vg-label";
+    brLabel.setAttribute("for", brId);
+    brLabel.textContent = "Taxa de bits do audio (kbps)";
+    const brSelect = document.createElement("select");
+    brSelect.id = brId;
+    brSelect.className = "vg-select";
+    for (const [val, lbl] of [
+      ["0", "Melhor disponivel (VBR)"],
+      ["320", "320 kbps (maxima)"],
+      ["256", "256 kbps (alta)"],
+      ["192", "192 kbps (media)"],
+      ["128", "128 kbps (padrao)"],
+      ["96", "96 kbps (leve)"],
+      ["64", "64 kbps (economica)"]
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      brSelect.appendChild(opt);
+    }
+    const losslessNote = document.createElement("div");
+    losslessNote.className = "vg-meta";
+    losslessNote.textContent = "Formato sem perda (taxa automatica).";
+    brWrap.append(brLabel, brSelect, losslessNote);
+    body.appendChild(brWrap);
+
+    function syncBr() {
+      const q = select.value || "best";
+      const isLossy = q === "audio-mp3" || q === "audio-m4a" || q === "audio-opus";
+      const isLossless = q === "audio-wav" || q === "audio-flac";
+      brWrap.hidden = !(isLossy || isLossless);
+      brSelect.hidden = !isLossy;
+      losslessNote.hidden = !isLossless;
+    }
+    select.addEventListener("change", syncBr);
+    syncBr();
+
+    const progress = document.createElement("div");
+    progress.className = "vg-progress";
+    progress.hidden = true;
+    const track = document.createElement("div");
+    track.className = "vg-track";
+    const fill = document.createElement("div");
+    fill.className = "vg-fill";
+    track.appendChild(fill);
+    const progRow = document.createElement("div");
+    progRow.className = "vg-prog-row";
+    const stageSpan = document.createElement("span");
+    const statsSpan = document.createElement("span");
+    progRow.append(stageSpan, statsSpan);
+    progress.append(track, progRow);
+    body.appendChild(progress);
+
+    const actions = document.createElement("div");
+    actions.className = "vg-actions";
+
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "vg-btn vg-btn-primary";
+    dlBtn.textContent = video.drm_protected
+      ? "DRM nao suportado"
+      : video.is_playlist
+        ? "Baixar playlist (.zip)"
+        : video.is_audio_only
+          ? "Baixar audio"
+          : "Baixar";
+    dlBtn.disabled = Boolean(video.drm_protected);
+
+    const audioBtn = document.createElement("button");
+    audioBtn.type = "button";
+    audioBtn.className = "vg-btn vg-btn-secondary";
+    audioBtn.textContent = "Audio MP3";
+    audioBtn.hidden = Boolean(video.drm_protected || video.is_audio_only || video.is_playlist);
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vg-btn vg-btn-cancel";
+    cancelBtn.textContent = "Cancelar";
+    cancelBtn.hidden = true;
+
+    actions.append(dlBtn, audioBtn, cancelBtn);
+    body.appendChild(actions);
+
+    let jobId = null;
+
+    async function startOverlayDownload(forcedQuality) {
+      const chosenQuality = forcedQuality || select.value || "best";
+      dlBtn.disabled = true;
+      audioBtn.disabled = true;
+      dlBtn.textContent = "Iniciando...";
+      progress.hidden = false;
+      fill.style.width = "0%";
+      stageSpan.textContent = "Na fila";
+      statsSpan.textContent = "";
+
+      const start = await sendMessage({
+        type: "API_START_DOWNLOAD",
+        video_id: video.id,
+        quality: chosenQuality,
+        audio_bitrate: brSelect.value || "0"
+      });
+      if (!start.ok || !start.data || !start.data.id) {
+        stageSpan.textContent = "Erro";
+        statsSpan.textContent = start.error || "Falha ao iniciar";
+        dlBtn.disabled = false;
+        audioBtn.disabled = false;
+        dlBtn.textContent = "Tentar novamente";
+        return;
+      }
+
+      jobId = start.data.id;
+      cancelBtn.hidden = false;
+      audioBtn.hidden = true;
+      dlBtn.textContent = "Baixando...";
+      pollJob(jobId, { fill, stageSpan, statsSpan, dlBtn, cancelBtn }, () => {
+        jobId = null;
+        audioBtn.disabled = false;
+        audioBtn.hidden = Boolean(video.drm_protected || video.is_audio_only || video.is_playlist);
+      });
+    }
+
+    dlBtn.addEventListener("click", () => void startOverlayDownload(null));
+    audioBtn.addEventListener("click", () => void startOverlayDownload("audio-mp3"));
+
+    cancelBtn.addEventListener("click", async () => {
+      if (!jobId) return;
+      cancelBtn.disabled = true;
+      await sendMessage({ type: "API_CANCEL_DOWNLOAD", jobId });
+      cancelBtn.disabled = false;
+    });
+
+    card.append(thumbWrap, body);
+    return card;
+  }
+
+  function pollJob(jobId, ui, onDone) {
+    const prev = activePolls.get(jobId);
+    if (prev) clearTimeout(prev);
+
+    const tick = async () => {
+      const res = await sendMessage({ type: "API_GET_DOWNLOAD", jobId });
+      if (!res.ok || !res.data) {
+        activePolls.delete(jobId);
+        ui.stageSpan.textContent = "Conexao perdida";
+        ui.dlBtn.disabled = false;
+        ui.dlBtn.textContent = "Tentar novamente";
+        ui.cancelBtn.hidden = true;
+        onDone();
+        return;
+      }
+
+      const snap = res.data;
+      const pct = Math.max(0, Math.min(100, Number(snap.percent) || 0));
+      ui.fill.style.width = `${pct}%`;
+
+      if (snap.stage === "queued") {
+        ui.stageSpan.textContent = "Na fila";
+        ui.statsSpan.textContent = "";
+      } else if (snap.stage === "downloading") {
+        const itemLabel = snap.is_playlist && snap.item_index > 0 && snap.item_total > 0
+          ? `Item ${snap.item_index}/${snap.item_total} · `
+          : "";
+        ui.stageSpan.textContent = `${itemLabel}Baixando ${pct.toFixed(0)}%`;
+        ui.statsSpan.textContent = [snap.speed, snap.eta ? `ETA ${snap.eta}` : ""].filter(Boolean).join(" · ");
+      } else if (snap.stage === "merging") {
+        ui.stageSpan.textContent = "Processando audio/video";
+        ui.statsSpan.textContent = `${pct.toFixed(0)}%`;
+      } else if (snap.stage === "zipping") {
+        ui.stageSpan.textContent = "Compactando playlist (.zip)";
+        ui.statsSpan.textContent = "98%";
+      } else if (snap.stage === "ready") {
+        activePolls.delete(jobId);
+        ui.fill.style.width = "100%";
+        ui.stageSpan.textContent = "Salvo em Downloads";
+        ui.statsSpan.textContent = snap.filename || "";
+        ui.dlBtn.disabled = false;
+        ui.dlBtn.textContent = "Baixar novamente";
+        ui.cancelBtn.hidden = true;
+        onDone();
+        await sendMessage({
+          type: "TRIGGER_DOWNLOAD",
+          url: snap.file_url,
+          filename: snap.filename || undefined
+        });
+        return;
+      } else if (snap.stage === "cancelled") {
+        activePolls.delete(jobId);
+        ui.stageSpan.textContent = "Cancelado";
+        ui.statsSpan.textContent = "";
+        ui.dlBtn.disabled = false;
+        ui.dlBtn.textContent = "Baixar";
+        ui.cancelBtn.hidden = true;
+        onDone();
+        return;
+      } else if (snap.stage === "error") {
+        activePolls.delete(jobId);
+        ui.stageSpan.textContent = "Erro";
+        ui.statsSpan.textContent = snap.error || "Falha no download";
+        ui.dlBtn.disabled = false;
+        ui.dlBtn.textContent = "Tentar novamente";
+        ui.cancelBtn.hidden = true;
+        onDone();
+        return;
+      }
+
+      const timer = setTimeout(tick, 600);
+      activePolls.set(jobId, timer);
+    };
+
+    const timer = setTimeout(tick, 250);
+    activePolls.set(jobId, timer);
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = String(text || "");
+    return div.innerHTML;
+  }
+
+  function ensureEntry(el, kind) {
+    if (entries.has(el)) return entries.get(el);
+
+    const host = document.createElement("div");
+    host.setAttribute("data-videograb-overlay", "true");
+    const shadow = host.attachShadow({ mode: "open" });
+
+    const style = document.createElement("style");
+    style.textContent = OVERLAY_CSS;
+
+    const wrap = document.createElement("div");
+    wrap.className = "vg-wrap";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "vg-trigger";
+    btn.setAttribute("aria-label", kind === "image" ? "Baixar imagem com VideoGrab" : "Baixar video com VideoGrab");
+    const iconSvg = kind === "image"
+      ? `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><circle cx="9" cy="10" r="2" fill="#111317"/><path d="M5.5 17L10.5 12L14 15.5L16.5 13L19.5 17H5.5Z" fill="#111317"/></svg>`
+      : `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/></svg>`;
+    btn.innerHTML = `${iconSvg}<span>Baixar</span>`;
+
+    wrap.appendChild(btn);
+    shadow.append(style, wrap);
+    document.documentElement.appendChild(host);
+
+    const entry = { el, kind, host, shadow, wrap, button: btn, panel: null, panelContent: null };
+
+    btn.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openEntry === entry) {
+        closePanel();
+        return;
+      }
+      closePanel();
+      openEntry = entry;
+      createPanel(entry);
+    });
+
+    entries.set(el, entry);
+    return entry;
+  }
+
+  function removeEntry(el) {
+    const entry = entries.get(el);
+    if (!entry) return;
+    if (openEntry === entry) closePanel();
+    entry.host.remove();
+    entries.delete(el);
+  }
+
+  function syncOverlays() {
+    rafPending = false;
+    if (window.location.href !== lastUrl) {
+      lastUrl = window.location.href;
+      hoveredImage = null;
+      closePanel();
+    }
+
+    const videos = new Set(document.querySelectorAll("video"));
+    const activeImages = new Set();
+    if (hoveredImage && hoveredImage.isConnected && isImageEligible(hoveredImage)) {
+      activeImages.add(hoveredImage);
+    }
+    if (openEntry && openEntry.kind === "image" && openEntry.el.isConnected) {
+      activeImages.add(openEntry.el);
+    }
+
+    for (const [el, entry] of Array.from(entries.entries())) {
+      if (entry.kind === "video" && !videos.has(el)) {
+        removeEntry(el);
+      } else if (entry.kind === "image" && !activeImages.has(el)) {
+        removeEntry(el);
+      }
+    }
+
+    for (const v of videos) {
+      if (!isVideoEligible(v)) {
+        const existing = entries.get(v);
+        if (existing) {
+          existing.wrap.style.display = "none";
+          if (openEntry === existing) closePanel();
+        }
+        continue;
+      }
+      placeEntry(ensureEntry(v, "video"), v);
+    }
+
+    for (const img of activeImages) {
+      placeEntry(ensureEntry(img, "image"), img);
+    }
+  }
+
+  function placeEntry(entry, el) {
+    const rect = el.getBoundingClientRect();
+    entry.wrap.style.display = "block";
+    const right = Math.max(INSET, window.innerWidth - rect.right + INSET);
+    const top = Math.max(INSET, rect.top + INSET);
+    entry.wrap.style.top = `${Math.round(top)}px`;
+    entry.wrap.style.right = `${Math.round(right)}px`;
+    if (openEntry === entry && entry.panel) {
+      positionPanel(entry);
+    }
+  }
+
+  document.addEventListener("pointermove", (e) => {
+    const target = e.target;
+    if (openEntry && e.composedPath && e.composedPath().includes(openEntry.host)) {
+      return;
+    }
+    let foundImg = null;
+    if (target && target.tagName === "IMG") {
+      foundImg = target;
+    } else if (document.elementsFromPoint) {
+      const stack = document.elementsFromPoint(e.clientX, e.clientY);
+      for (const el of stack) {
+        if (el.hasAttribute && el.hasAttribute("data-videograb-overlay")) return;
+        if (el.tagName === "IMG" && isImageEligible(el)) {
+          foundImg = el;
+          break;
+        }
+      }
+    }
+    if (foundImg && !isImageEligible(foundImg)) {
+      foundImg = null;
+    }
+    if (foundImg !== hoveredImage) {
+      hoveredImage = foundImg;
+      scheduleSync();
+    }
+  }, { passive: true, capture: true });
+
+  function scheduleSync() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(syncOverlays);
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && openEntry) {
+      closePanel();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!openEntry) return;
+    if (e.composedPath && e.composedPath().includes(openEntry.host)) return;
+    closePanel();
+  });
+
+  window.addEventListener("scroll", scheduleSync, { passive: true, capture: true });
+  window.addEventListener("resize", scheduleSync, { passive: true });
+
+  const observer = new MutationObserver(scheduleSync);
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "class", "style"] });
+
+  setInterval(scheduleSync, 1500);
+  scheduleSync();
+})();
