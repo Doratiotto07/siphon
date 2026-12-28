@@ -111,7 +111,7 @@ jobs:
           semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --error --exclude ".github/scripts/security-guard.mjs" "."
 
       - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
-        uses: "aquasecurity/trivy-action@0.35.0"
+        uses: "aquasecurity/trivy-action@v0.36.0"
         with:
           scan-type: "fs"
           scan-ref: "."
