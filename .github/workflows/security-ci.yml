@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: "Checkout completo"
-        uses: "actions/checkout@v7"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
         with:
           fetch-depth: 0
 
@@ -101,10 +101,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: "Checkout"
-        uses: "actions/checkout@v7"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
 
       - name: "Setup Go"
-        uses: "actions/setup-go@v7"
+        uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
         with:
           go-version: "stable"
           cache-dependency-path: "backend/go.mod"
@@ -155,10 +155,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: "Checkout"
-        uses: "actions/checkout@v7"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
 
       - name: "Setup Node.js"
-        uses: "actions/setup-node@v7"
+        uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" # v7
         with:
           node-version: "22"
 
@@ -185,10 +185,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: "Checkout"
-        uses: "actions/checkout@v7"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
 
       - name: "Setup Go"
-        uses: "actions/setup-go@v7"
+        uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
         with:
           go-version: "stable"
           cache-dependency-path: "backend/go.mod"
@@ -251,12 +251,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: "Checkout completo"
-        uses: "actions/checkout@v7"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
         with:
           fetch-depth: 0
 
       - name: "Setup Node.js"
-        uses: "actions/setup-node@v7"
+        uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" # v7
         with:
           node-version: "22"
 
@@ -275,7 +275,7 @@ jobs:
           semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --config "p/owasp-top-ten" --error --exclude ".github/scripts/security-guard.mjs" "."
 
       - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
-        uses: "aquasecurity/trivy-action@v0.36.0"
+        uses: "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25" # v0.36.0
         with:
           scan-type: "fs"
           scan-ref: "."
