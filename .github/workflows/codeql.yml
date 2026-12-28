@@ -20,7 +20,7 @@ jobs:
     name: "codeql (${{ matrix.language }})"
     runs-on: "ubuntu-latest"
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         language:
           - "go"

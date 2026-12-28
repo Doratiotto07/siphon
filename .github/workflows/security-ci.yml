@@ -19,9 +19,86 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Stage 1: trava tudo imediatamente se houver exclusao em massa ou workflow quebrado.
+  anti-sabotage-pr-guard:
+    name: "anti-sabotage-pr-guard"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 5
+    steps:
+      - name: "Checkout completo"
+        uses: "actions/checkout@v7"
+        with:
+          fetch-depth: 0
+
+      - name: "Validar sintaxe dos workflows (actionlint)"
+        run: |
+          curl -sSL "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz" -o "/tmp/actionlint.tar.gz"
+          tar -xzf "/tmp/actionlint.tar.gz" -C "/tmp" "actionlint"
+          "/tmp/actionlint"
+
+      - name: "Bloquear exclusao de arquivos criticos ou exclusao em massa"
+        if: "github.event_name == 'pull_request'"
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          HAS_OVERRIDE: "${{ contains(github.event.pull_request.labels.*.name, 'allow-mass-delete') }}"
+        run: |
+          set -euo pipefail
+          DELETED="$(git diff --name-only --diff-filter=D "$BASE_SHA" "$HEAD_SHA" || true)"
+          if [ -z "$DELETED" ]; then
+            echo "Nenhum arquivo apagado neste PR."
+            exit 0
+          fi
+
+          echo "Arquivos apagados neste PR:"
+          echo "$DELETED"
+
+          CRITICAL=(
+            "extension/manifest.json"
+            "backend/go.mod"
+            "backend/cmd/server/main.go"
+            "backend/cmd/mcp/main.go"
+            ".github/workflows/security-ci.yml"
+            ".github/CODEOWNERS"
+          )
+          for f in "${CRITICAL[@]}"; do
+            if printf '%s\n' "$DELETED" | grep -Fxq "$f"; then
+              echo "BLOQUEADO: arquivo critico removido ($f)." >&2
+              exit 1
+            fi
+          done
+
+          TOTAL_FILES="$(git ls-tree -r --name-only "$BASE_SHA" | wc -l)"
+          DEL_COUNT="$(printf '%s\n' "$DELETED" | wc -l)"
+          if [ "$HAS_OVERRIDE" != "true" ] && [ "$DEL_COUNT" -ge 10 ]; then
+            echo "BLOQUEADO: PR apaga $DEL_COUNT arquivos de uma vez (limite: 9)." >&2
+            exit 1
+          fi
+          PCT=$(( DEL_COUNT * 100 / (TOTAL_FILES > 0 ? TOTAL_FILES : 1) ))
+          if [ "$HAS_OVERRIDE" != "true" ] && [ "$PCT" -ge 30 ]; then
+            echo "BLOQUEADO: PR apaga ${PCT}% do projeto ($DEL_COUNT/$TOTAL_FILES)." >&2
+            exit 1
+          fi
+          echo "OK: exclusoes dentro do limite seguro ($DEL_COUNT/$TOTAL_FILES = ${PCT}%)."
+
+      - name: "Verificar integridade estrutural em push"
+        if: "github.event_name != 'pull_request'"
+        run: |
+          for f in "extension/manifest.json" "backend/go.mod" "backend/cmd/server/main.go" "backend/cmd/mcp/main.go" ".github/workflows/security-ci.yml" ".github/CODEOWNERS"; do
+            if [ ! -f "$f" ]; then
+              echo "BLOQUEADO: arquivo critico ausente ($f)." >&2
+              exit 1
+            fi
+          done
+          echo "Arquivos criticos presentes."
+
+  # Stage 2A: somente roda se Stage 1 passar.
   backend-ci:
     name: "backend-ci"
+    needs:
+      - "anti-sabotage-pr-guard"
     runs-on: "ubuntu-latest"
+    timeout-minutes: 10
     steps:
       - name: "Checkout"
         uses: "actions/checkout@v7"
@@ -46,13 +123,20 @@ jobs:
         working-directory: "backend"
         run: 'go vet "./..."'
 
-      - name: "Rodar testes com race detector"
+      - name: "Analise estatica avancada (staticcheck)"
         working-directory: "backend"
-        run: 'go test -v -race "./..."'
+        run: |
+          go install "honnef.co/go/tools/cmd/staticcheck@latest"
+          staticcheck "./..."
+
+      - name: "Rodar testes com race detector e cobertura"
+        working-directory: "backend"
+        run: 'go test -v -race -cover "./..."'
 
       - name: "Compilar backend Go e servidor MCP"
         working-directory: "backend"
         run: |
+          mkdir -p "bin"
           go build -o "bin/server" "./cmd/server"
           go build -o "bin/siphon-mcp" "./cmd/mcp"
 
@@ -62,9 +146,13 @@ jobs:
           go install "golang.org/x/vuln/cmd/govulncheck@latest"
           govulncheck "./..."
 
+  # Stage 2B: somente roda se Stage 1 passar.
   extension-and-assets:
     name: "extension-and-assets"
+    needs:
+      - "anti-sabotage-pr-guard"
     runs-on: "ubuntu-latest"
+    timeout-minutes: 5
     steps:
       - name: "Checkout"
         uses: "actions/checkout@v7"
@@ -84,9 +172,83 @@ jobs:
       - name: "Rodar guard de imagens quebradas, links e manifest"
         run: 'node ".github/scripts/security-guard.mjs"'
 
+      - name: "Validar DOM IDs, mensagens MV3, permissoes e CSS (extension-smoke)"
+        run: 'node ".github/scripts/extension-smoke.mjs"'
+
+  # Stage 3: testes funcionais reais (servidor Go + MCP stdio) — trava se Stage 2 falhar.
+  functional-smoke-tests:
+    name: "functional-smoke-tests"
+    needs:
+      - "backend-ci"
+      - "extension-and-assets"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 10
+    steps:
+      - name: "Checkout"
+        uses: "actions/checkout@v7"
+
+      - name: "Setup Go"
+        uses: "actions/setup-go@v7"
+        with:
+          go-version: "stable"
+          cache-dependency-path: "backend/go.mod"
+
+      - name: "Compilar binarios para teste funcional"
+        working-directory: "backend"
+        run: |
+          mkdir -p "bin"
+          go build -o "bin/server" "./cmd/server"
+          go build -o "bin/siphon-mcp" "./cmd/mcp"
+
+      - name: "Smoke test funcional da API Go e do servidor MCP"
+        run: |
+          set -euo pipefail
+          ADDR="127.0.0.1:18787" "./backend/bin/server" > "/tmp/siphon-server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 20); do
+            if curl -sf "http://127.0.0.1:18787/api/v1/health" >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          echo "==> Testando /api/v1/health"
+          HEALTH="$(curl -sf "http://127.0.0.1:18787/api/v1/health")"
+          echo "$HEALTH"
+          echo "$HEALTH" | grep -q '"status":"ok"'
+
+          echo "==> Testando bloqueio CORS para origem externa (esperado 403)"
+          CORS_CODE="$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Origin: https://evil.example.com" -H "Content-Type: application/json" -d '{}' "http://127.0.0.1:18787/api/v1/inspect")"
+          [ "$CORS_CODE" = "403" ] || { echo "FALHOU CORS: esperado 403, recebido $CORS_CODE" >&2; exit 1; }
+
+          echo "==> Testando bloqueio SSRF em /inspect (esperado 400)"
+          SSRF_CODE="$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d '{"page_url":"http://127.0.0.1/secret"}' "http://127.0.0.1:18787/api/v1/inspect")"
+          [ "$SSRF_CODE" = "400" ] || { echo "FALHOU SSRF inspect: esperado 400, recebido $SSRF_CODE" >&2; exit 1; }
+
+          echo "==> Testando bloqueio SSRF em /images/prepare (esperado 400)"
+          IMG_CODE="$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d '{"url":"http://169.254.169.254/latest/meta-data"}' "http://127.0.0.1:18787/api/v1/images/prepare")"
+          [ "$IMG_CODE" = "400" ] || { echo "FALHOU SSRF imagem: esperado 400, recebido $IMG_CODE" >&2; exit 1; }
+
+          echo "==> Testando MCP stdio (initialize + tools/list + siphon_health)"
+          MCP_OUT="$(printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"siphon_health","arguments":{}}}' \
+            | SIPHON_API_URL="http://127.0.0.1:18787" "./backend/bin/siphon-mcp")"
+          echo "$MCP_OUT"
+          echo "$MCP_OUT" | grep -q '"siphon-mcp"'
+          echo "$MCP_OUT" | grep -q '"siphon_download_image"'
+          echo "$MCP_OUT" | grep -q 'status'
+
+  # Stage 4: seguranca profunda — so roda se Stages 1, 2 e 3 passarem.
   anti-malware-and-sast:
     name: "anti-malware-and-sast"
+    needs:
+      - "functional-smoke-tests"
     runs-on: "ubuntu-latest"
+    timeout-minutes: 15
     steps:
       - name: "Checkout completo"
         uses: "actions/checkout@v7"
@@ -110,7 +272,7 @@ jobs:
       - name: "Analise estatica SAST (Semgrep OSS)"
         run: |
           python3 -m pip install --quiet "semgrep"
-          semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --error --exclude ".github/scripts/security-guard.mjs" "."
+          semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --config "p/owasp-top-ten" --error --exclude ".github/scripts/security-guard.mjs" "."
 
       - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
         uses: "aquasecurity/trivy-action@v0.36.0"
@@ -122,66 +284,62 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
 
-  anti-sabotage-pr-guard:
-    name: "anti-sabotage-pr-guard"
-    runs-on: "ubuntu-latest"
-    steps:
-      - name: "Checkout completo"
-        uses: "actions/checkout@v7"
-        with:
-          fetch-depth: 0
+      - name: "Auditoria supply-chain (OSV-Scanner)"
+        run: |
+          curl -sSL "https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64" -o "/tmp/osv-scanner"
+          chmod +x "/tmp/osv-scanner"
+          "/tmp/osv-scanner" --recursive "."
 
-      - name: "Bloquear exclusao de arquivos criticos ou exclusao em massa"
-        if: "github.event_name == 'pull_request'"
+  # Gate final: resume exatamente o que passou/falhou e trava o PR se qualquer job falhar.
+  ci-gate:
+    name: "ci-gate"
+    if: "always()"
+    needs:
+      - "anti-sabotage-pr-guard"
+      - "backend-ci"
+      - "extension-and-assets"
+      - "functional-smoke-tests"
+      - "anti-malware-and-sast"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 2
+    steps:
+      - name: "Avaliar todos os estagios e travar se qualquer um falhou"
         env:
-          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
-          HAS_OVERRIDE: "${{ contains(github.event.pull_request.labels.*.name, 'allow-mass-delete') }}"
+          R_SABOTAGE: "${{ needs.anti-sabotage-pr-guard.result }}"
+          R_BACKEND: "${{ needs.backend-ci.result }}"
+          R_EXT: "${{ needs.extension-and-assets.result }}"
+          R_SMOKE: "${{ needs.functional-smoke-tests.result }}"
+          R_SEC: "${{ needs.anti-malware-and-sast.result }}"
         run: |
           set -euo pipefail
-          DELETED="$(git diff --name-only --diff-filter=D "$BASE_SHA" "$HEAD_SHA" || true)"
-          if [ -z "$DELETED" ]; then
-            echo "Nenhum arquivo apagado neste PR."
-            exit 0
-          fi
+          {
+            echo "## Siphon Fail-Fast CI & Security Gate"
+            echo ""
+            echo "| Estagio | Job | Resultado |"
+            echo "| --- | --- | --- |"
+            echo "| 1 | \`anti-sabotage-pr-guard\` | \`$R_SABOTAGE\` |"
+            echo "| 2 | \`backend-ci\` | \`$R_BACKEND\` |"
+            echo "| 2 | \`extension-and-assets\` | \`$R_EXT\` |"
+            echo "| 3 | \`functional-smoke-tests\` | \`$R_SMOKE\` |"
+            echo "| 4 | \`anti-malware-and-sast\` | \`$R_SEC\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Arquivos apagados neste PR:"
-          echo "$DELETED"
-
-          CRITICAL=(
-            "extension/manifest.json"
-            "backend/go.mod"
-            "backend/cmd/server/main.go"
-            ".github/workflows/security-ci.yml"
-            ".github/CODEOWNERS"
-          )
-          for f in "${CRITICAL[@]}"; do
-            if printf '%s\n' "$DELETED" | grep -Fxq "$f"; then
-              echo "BLOQUEADO: arquivo critico removido ($f)." >&2
-              exit 1
+          FAILED=0
+          for pair in \
+            "anti-sabotage-pr-guard=$R_SABOTAGE" \
+            "backend-ci=$R_BACKEND" \
+            "extension-and-assets=$R_EXT" \
+            "functional-smoke-tests=$R_SMOKE" \
+            "anti-malware-and-sast=$R_SEC"; do
+            NAME="${pair%%=*}"
+            RES="${pair#*=}"
+            if [ "$RES" != "success" ]; then
+              echo "::error::Check '$NAME' nao passou (status: $RES). Demais estagios travados e merge bloqueado."
+              FAILED=1
             fi
           done
 
-          TOTAL_FILES="$(git ls-tree -r --name-only "$BASE_SHA" | wc -l)"
-          DEL_COUNT="$(printf '%s\n' "$DELETED" | wc -l)"
-          if [ "$HAS_OVERRIDE" != "true" ] && [ "$DEL_COUNT" -ge 10 ]; then
-            echo "BLOQUEADO: PR apaga $DEL_COUNT arquivos de uma vez (limite: 9). Adicione a label 'allow-mass-delete' somente se intencional." >&2
+          if [ "$FAILED" -ne 0 ]; then
             exit 1
           fi
-          PCT=$(( DEL_COUNT * 100 / (TOTAL_FILES > 0 ? TOTAL_FILES : 1) ))
-          if [ "$HAS_OVERRIDE" != "true" ] && [ "$PCT" -ge 30 ]; then
-            echo "BLOQUEADO: PR apaga ${PCT}% do projeto ($DEL_COUNT/$TOTAL_FILES)." >&2
-            exit 1
-          fi
-          echo "OK: exclusoes dentro do limite seguro ($DEL_COUNT/$TOTAL_FILES = ${PCT}%)."
-
-      - name: "Verificar integridade estrutural em push"
-        if: "github.event_name != 'pull_request'"
-        run: |
-          for f in "extension/manifest.json" "backend/go.mod" "backend/cmd/server/main.go" ".github/workflows/security-ci.yml" ".github/CODEOWNERS"; do
-            if [ ! -f "$f" ]; then
-              echo "BLOQUEADO: arquivo critico ausente ($f)." >&2
-              exit 1
-            fi
-          done
-          echo "Arquivos criticos presentes."
+          echo "Todos os 5 estagios passaram. PR liberado para revisao."
