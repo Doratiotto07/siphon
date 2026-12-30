@@ -28,6 +28,7 @@ type Settings struct {
 	ConnectionsPerDownload  int      `json:"connectionsPerDownload"`
 	BandwidthLimitKBps      int      `json:"bandwidthLimitKBps"` // 0 = unlimited
 	VideoEncoder            string   `json:"videoEncoder"`       // auto | nvenc | qsv | amf | cpu
+	LastSeenVersion         string   `json:"lastSeenVersion,omitempty"`
 	UpdatedAt               int64    `json:"updatedAt"`
 }
 
@@ -115,6 +116,8 @@ func Normalize(s Settings) Settings {
 	default:
 		s.VideoEncoder = "auto"
 	}
+
+	s.LastSeenVersion = strings.TrimPrefix(strings.TrimSpace(s.LastSeenVersion), "v")
 
 	return s
 }

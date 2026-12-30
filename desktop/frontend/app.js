@@ -117,7 +117,31 @@ const I18N = {
     missing: "Ausente",
     noSites: "Nenhum site silenciado.",
     extWaitingMeta: "Instale e abra o navegador com a extensao Siphon",
-    extConnectedMeta: "Extensao respondendo ao motor local"
+    extConnectedMeta: "Extensao respondendo ao motor local",
+    checkUpdatesBtn: "Verificar atualizacoes",
+    checkingUpdates: "Verificando...",
+    updateAvailableTitle: "Nova atualizacao disponivel",
+    updateAvailableDesc: "Uma nova versao do Siphon foi publicada no GitHub Releases. Suas configuracoes serao preservadas.",
+    seeWhatsNew: "Ver novidades",
+    updateNowBtn: "Atualizar agora",
+    laterBtn: "Depois",
+    updatesSectionTitle: "Atualizacoes do aplicativo",
+    updatesStatusLabel: "Versao instalada",
+    updatesStatusDesc: "Verifica automaticamente novas versoes no GitHub Releases.",
+    updatesUpToDate: "Voce ja esta na versao mais recente.",
+    updatesFoundPrefix: "Nova versao disponivel no GitHub Releases:",
+    whatsNewCurrentBtn: "Novidades",
+    viewOnGithub: "Ver no GitHub",
+    gotItBtn: "Entendi",
+    modalBadgeUpdated: "Atualizado",
+    modalBadgeAvailable: "Nova versao",
+    modalBadgeCurrent: "Versao atual",
+    modalTitleUpdated: "Siphon atualizado com sucesso!",
+    modalTitleAvailable: "Novidades da nova versao",
+    modalTitleCurrent: "Novidades desta versao",
+    modalSubUpgraded: "Voce atualizou de v{from} para v{to}. Veja o que mudou:",
+    modalSubAvailable: "Versao v{to} disponivel no GitHub Releases.",
+    modalSubCurrent: "Resumo das melhorias incluidas na v{to}."
   },
   en: {
     navOverview: "Overview",
@@ -237,7 +261,31 @@ const I18N = {
     missing: "Missing",
     noSites: "No muted sites.",
     extWaitingMeta: "Install and open a browser with the Siphon extension",
-    extConnectedMeta: "Extension is responding to the local engine"
+    extConnectedMeta: "Extension is responding to the local engine",
+    checkUpdatesBtn: "Check for updates",
+    checkingUpdates: "Checking...",
+    updateAvailableTitle: "New update available",
+    updateAvailableDesc: "A new Siphon release is available on GitHub Releases. Your settings will be preserved.",
+    seeWhatsNew: "What's new",
+    updateNowBtn: "Update now",
+    laterBtn: "Later",
+    updatesSectionTitle: "Application updates",
+    updatesStatusLabel: "Installed version",
+    updatesStatusDesc: "Automatically checks GitHub Releases for new versions.",
+    updatesUpToDate: "You are already on the latest version.",
+    updatesFoundPrefix: "New release available on GitHub Releases:",
+    whatsNewCurrentBtn: "What's new",
+    viewOnGithub: "View on GitHub",
+    gotItBtn: "Got it",
+    modalBadgeUpdated: "Updated",
+    modalBadgeAvailable: "New version",
+    modalBadgeCurrent: "Current version",
+    modalTitleUpdated: "Siphon updated successfully!",
+    modalTitleAvailable: "What's new in this update",
+    modalTitleCurrent: "What's new in this version",
+    modalSubUpgraded: "Upgraded from v{from} to v{to}. Here is what changed:",
+    modalSubAvailable: "Version v{to} is ready on GitHub Releases.",
+    modalSubCurrent: "Highlights included in v{to}."
   }
 };
 
@@ -270,6 +318,11 @@ let drives = [];
 let hwCaps = null;
 let dlFilter = "all";
 let lastExportDir = "";
+let latestUpdateInfo = null;
+let updateBannerDismissedFor = "";
+let activeModalMode = ""; // "post-update" | "available" | "current"
+let activeModalReleaseUrl = "";
+let postUpdateChecked = false;
 
 function t(key) {
   const dict = I18N[state.language] || I18N["pt-BR"];
@@ -316,6 +369,7 @@ function applyLanguage() {
   }
   renderBandwidthHint();
   renderDownloads();
+  renderUpdateBanner();
 }
 
 function renderBandwidthHint() {
@@ -813,7 +867,7 @@ document.getElementById("open-ext-folder-btn").addEventListener("click", () => {
   }
 });
 
-if (window.runtime && window.runtime.EventsOn) {
+  if (window.runtime && window.runtime.EventsOn) {
   window.runtime.EventsOn("settings:updated", (next) => {
     if (next) {
       state = { ...state, ...next };
@@ -826,7 +880,326 @@ if (window.runtime && window.runtime.EventsOn) {
       renderDownloads();
     }
   });
+  window.runtime.EventsOn("update:available", (info) => {
+    if (info) {
+      latestUpdateInfo = info;
+      renderUpdateBanner();
+    }
+  });
+  window.runtime.EventsOn("update:progress", (prog) => {
+    if (prog) renderUpdateProgress(prog);
+  });
 }
 
-void refreshAll();
+function appendInlineFormatted(parent, text) {
+  // Safely render **bold** and `code` spans using DOM text nodes only (no innerHTML).
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const tok = match[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = tok.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      const code = document.createElement("code");
+      code.className = "changelog-code";
+      code.textContent = tok.slice(1, -1);
+      parent.appendChild(code);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function renderChangelogMarkdown(container, markdown) {
+  container.innerHTML = "";
+  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  let currentList = null;
+
+  const flushList = () => {
+    if (currentList) {
+      container.appendChild(currentList);
+      currentList = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      continue;
+    }
+    if (line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ")) {
+      flushList();
+      const h = document.createElement("h3");
+      h.className = "changelog-h";
+      h.textContent = line.replace(/^#+\s+/, "");
+      container.appendChild(h);
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!currentList) {
+        currentList = document.createElement("ul");
+        currentList.className = "changelog-list";
+      }
+      const li = document.createElement("li");
+      appendInlineFormatted(li, line.slice(2).trim());
+      currentList.appendChild(li);
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      flushList();
+      const q = document.createElement("div");
+      q.className = "changelog-quote";
+      appendInlineFormatted(q, line.slice(2).trim());
+      container.appendChild(q);
+      continue;
+    }
+    flushList();
+    const p = document.createElement("p");
+    p.className = "changelog-p";
+    appendInlineFormatted(p, line);
+    container.appendChild(p);
+  }
+  flushList();
+}
+
+function openChangelogModal(mode, data) {
+  const modal = document.getElementById("changelog-modal");
+  if (!modal || !data) return;
+  activeModalMode = mode;
+  activeModalReleaseUrl = data.releaseUrl || "https://github.com/Doratiotto07/siphon/releases";
+
+  const kicker = document.getElementById("changelog-kicker");
+  const verBadge = document.getElementById("changelog-version-badge");
+  const titleEl = document.getElementById("changelog-modal-title");
+  const subEl = document.getElementById("changelog-modal-sub");
+  const installBtn = document.getElementById("changelog-install-btn");
+  const bodyEl = document.getElementById("changelog-body");
+
+  const ver = data.version || data.latestVersion || "1.2.0";
+  const fromVer = data.fromVersion || "";
+
+  if (mode === "post-update") {
+    kicker.textContent = t("modalBadgeUpdated");
+    kicker.className = "pill is-ok";
+    titleEl.textContent = t("modalTitleUpdated");
+    subEl.textContent = fromVer
+      ? t("modalSubUpgraded").replace("{from}", fromVer).replace("{to}", ver)
+      : t("modalSubCurrent").replace("{to}", ver);
+    verBadge.textContent = fromVer ? `v${fromVer} -> v${ver}` : `v${ver}`;
+    installBtn.hidden = true;
+  } else if (mode === "available") {
+    kicker.textContent = t("modalBadgeAvailable");
+    kicker.className = "pill is-warn";
+    titleEl.textContent = data.releaseTitle || t("modalTitleAvailable");
+    subEl.textContent = t("modalSubAvailable").replace("{to}", ver);
+    verBadge.textContent = `v${ver}`;
+    installBtn.hidden = false;
+  } else {
+    kicker.textContent = t("modalBadgeCurrent");
+    kicker.className = "pill is-ok";
+    titleEl.textContent = data.title || t("modalTitleCurrent");
+    subEl.textContent = t("modalSubCurrent").replace("{to}", ver);
+    verBadge.textContent = `v${ver}`;
+    installBtn.hidden = true;
+  }
+
+  renderChangelogMarkdown(bodyEl, data.notes || data.releaseNotes || "");
+  modal.hidden = false;
+}
+
+async function closeChangelogModal() {
+  const modal = document.getElementById("changelog-modal");
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  if (activeModalMode === "post-update" && api && api.DismissPostUpdateNotice) {
+    try {
+      await api.DismissPostUpdateNotice();
+    } catch (err) {
+      console.error("DismissPostUpdateNotice failed:", err);
+    }
+  }
+  activeModalMode = "";
+}
+
+function renderUpdateBanner() {
+  const banner = document.getElementById("update-banner");
+  const dot = document.getElementById("nav-update-dot");
+  const settingsTitle = document.getElementById("settings-update-title");
+  const settingsDesc = document.getElementById("settings-update-desc");
+
+  if (!latestUpdateInfo) return;
+  const hasUpdate = Boolean(latestUpdateInfo.updateAvailable);
+
+  if (dot) dot.hidden = !hasUpdate;
+
+  if (settingsTitle) {
+    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.2.0"}`;
+  }
+  if (settingsDesc) {
+    if (latestUpdateInfo.error) {
+      settingsDesc.textContent = latestUpdateInfo.error;
+    } else if (hasUpdate) {
+      settingsDesc.textContent = `${t("updatesFoundPrefix")} v${latestUpdateInfo.latestVersion}`;
+    } else if (latestUpdateInfo.checkedAtMs > 0) {
+      settingsDesc.textContent = t("updatesUpToDate");
+    } else {
+      settingsDesc.textContent = t("updatesStatusDesc");
+    }
+  }
+
+  if (!banner) return;
+  if (!hasUpdate || updateBannerDismissedFor === latestUpdateInfo.latestVersion) {
+    banner.hidden = true;
+    return;
+  }
+
+  document.getElementById("update-ver-pill").textContent = `v${latestUpdateInfo.latestVersion}`;
+  document.getElementById("update-banner-title").textContent = `${t("updateAvailableTitle")}: v${latestUpdateInfo.latestVersion}`;
+  banner.hidden = false;
+}
+
+function renderUpdateProgress(prog) {
+  const wrap = document.getElementById("update-progress-wrap");
+  const fill = document.getElementById("update-progress-fill");
+  const text = document.getElementById("update-progress-text");
+  const errEl = document.getElementById("update-error-text");
+  if (!wrap || !fill || !text) return;
+
+  if (errEl) errEl.hidden = true;
+  wrap.hidden = false;
+  const pct = Math.min(100, Math.max(0, Number(prog.percent) || 0));
+  fill.style.width = `${pct.toFixed(1)}%`;
+  fill.classList.toggle("is-done", prog.stage === "done");
+
+  const parts = [prog.message || ""];
+  if (prog.totalBytes > 0 && prog.stage === "downloading") {
+    parts.push(`${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)} (${pct.toFixed(0)}%)`);
+  }
+  text.textContent = parts.filter(Boolean).join(" · ");
+}
+
+async function triggerUpdateCheck(force) {
+  if (!api || !api.CheckForUpdates) return;
+  const btns = [
+    document.getElementById("check-updates-btn"),
+    document.getElementById("settings-check-updates-btn")
+  ].filter(Boolean);
+  for (const b of btns) {
+    b.disabled = true;
+    b.textContent = t("checkingUpdates");
+  }
+  try {
+    const info = await api.CheckForUpdates(Boolean(force));
+    if (info) {
+      latestUpdateInfo = info;
+      if (force) updateBannerDismissedFor = "";
+      renderUpdateBanner();
+    }
+  } catch (err) {
+    console.error("CheckForUpdates failed:", err);
+  } finally {
+    for (const b of btns) {
+      b.disabled = false;
+      b.textContent = t("checkUpdatesBtn");
+    }
+  }
+}
+
+async function triggerUpdateInstall() {
+  if (!api || !api.DownloadAndInstallUpdate) return;
+  const installBtns = [
+    document.getElementById("update-install-btn"),
+    document.getElementById("changelog-install-btn")
+  ].filter(Boolean);
+  const errEl = document.getElementById("update-error-text");
+  if (errEl) errEl.hidden = true;
+  for (const b of installBtns) b.disabled = true;
+  if (activeModalMode === "available") {
+    void closeChangelogModal();
+    switchView("overview");
+  }
+  try {
+    await api.DownloadAndInstallUpdate();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = String(err && err.message ? err.message : err);
+      errEl.hidden = false;
+    }
+  } finally {
+    for (const b of installBtns) b.disabled = false;
+  }
+}
+
+async function checkPostUpdateOnce() {
+  if (postUpdateChecked || !api || !api.GetPostUpdateNotice) return;
+  postUpdateChecked = true;
+  try {
+    const notice = await api.GetPostUpdateNotice();
+    if (notice && notice.show) {
+      openChangelogModal("post-update", notice);
+    }
+  } catch (err) {
+    console.error("GetPostUpdateNotice failed:", err);
+  }
+  if (api.GetCachedUpdate) {
+    try {
+      const cached = await api.GetCachedUpdate();
+      if (cached) {
+        latestUpdateInfo = cached;
+        renderUpdateBanner();
+      }
+    } catch (_) { /* ignore */ }
+  }
+}
+
+document.getElementById("check-updates-btn").addEventListener("click", () => void triggerUpdateCheck(true));
+document.getElementById("settings-check-updates-btn").addEventListener("click", () => void triggerUpdateCheck(true));
+document.getElementById("update-install-btn").addEventListener("click", () => void triggerUpdateInstall());
+document.getElementById("changelog-install-btn").addEventListener("click", () => void triggerUpdateInstall());
+document.getElementById("update-dismiss-btn").addEventListener("click", () => {
+  if (latestUpdateInfo && latestUpdateInfo.latestVersion) {
+    updateBannerDismissedFor = latestUpdateInfo.latestVersion;
+  }
+  renderUpdateBanner();
+});
+document.getElementById("update-preview-btn").addEventListener("click", () => {
+  if (latestUpdateInfo) openChangelogModal("available", latestUpdateInfo);
+});
+document.getElementById("settings-whats-new-btn").addEventListener("click", async () => {
+  if (!api || !api.GetCurrentReleaseNotes) return;
+  try {
+    const notice = await api.GetCurrentReleaseNotes();
+    if (notice) openChangelogModal("current", notice);
+  } catch (err) {
+    console.error("GetCurrentReleaseNotes failed:", err);
+  }
+});
+document.getElementById("changelog-ok-btn").addEventListener("click", () => void closeChangelogModal());
+document.getElementById("changelog-close-x").addEventListener("click", () => void closeChangelogModal());
+document.getElementById("changelog-github-btn").addEventListener("click", () => {
+  if (api && api.OpenURL && activeModalReleaseUrl) {
+    void api.OpenURL(activeModalReleaseUrl);
+  }
+});
+document.getElementById("changelog-modal").addEventListener("click", (e) => {
+  if (e.target && e.target.id === "changelog-modal") {
+    void closeChangelogModal();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    void closeChangelogModal();
+  }
+});
+
+void refreshAll().then(() => void checkPostUpdateOnce());
 setInterval(() => void refreshAll(), 5000);

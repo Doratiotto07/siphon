@@ -54,13 +54,15 @@ type App struct {
 	extZip    []byte
 	eng       *engine.Engine
 	tray      *systemTray
+	updater   *updaterService
 	forceQuit atomic.Bool
 }
 
 func NewApp(extZip []byte) *App {
 	return &App{
-		extZip: extZip,
-		eng:    engine.New(),
+		extZip:  extZip,
+		eng:     engine.New(),
+		updater: newUpdaterService(),
 	}
 }
 
@@ -144,6 +146,168 @@ func (a *App) startup(ctx context.Context) {
 		},
 		onQuit: a.QuitApp,
 	})
+
+	go a.runUpdateLoop(ctx)
+}
+
+func (a *App) runUpdateLoop(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(4 * time.Second):
+	}
+	a.checkAndNotifyUpdates(ctx, false)
+
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.checkAndNotifyUpdates(ctx, true)
+		}
+	}
+}
+
+func (a *App) checkAndNotifyUpdates(ctx context.Context, force bool) UpdateInfo {
+	checkCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	info := a.updater.Check(checkCtx, force)
+	if info.UpdateAvailable {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "update:available", info)
+		}
+		if a.tray != nil && a.updater.markNotified(info.LatestVersion) {
+			st := a.eng.GetSettings()
+			title := fmt.Sprintf("Siphon v%s disponivel", info.LatestVersion)
+			body := "Nova atualizacao disponivel. Abra o Siphon para instalar e ver as novidades."
+			if st.Language == "en" {
+				title = fmt.Sprintf("Siphon v%s available", info.LatestVersion)
+				body = "A new update is ready. Open Siphon to install and see what's new."
+			}
+			a.tray.showBalloon(title, body)
+		}
+	}
+	return info
+}
+
+func (a *App) CheckForUpdates(force bool) UpdateInfo {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.checkAndNotifyUpdates(ctx, force)
+}
+
+func (a *App) GetCachedUpdate() UpdateInfo {
+	return a.updater.GetCached()
+}
+
+func (a *App) DownloadAndInstallUpdate() error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lang := a.eng.GetSettings().Language
+	return a.updater.DownloadAndLaunch(ctx, lang, func(p UpdateProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "update:progress", p)
+		}
+	})
+}
+
+func (a *App) GetPostUpdateNotice() PostUpdateNotice {
+	st := a.eng.GetSettings()
+	curVer := normalizeVersion(appVersion)
+
+	// 1. Explicit pending-update marker saved before launching the installer.
+	if rec := a.updater.loadPendingUpdate(); rec != nil && normalizeVersion(rec.ToVersion) == curVer {
+		notes := strings.TrimSpace(rec.Notes)
+		if notes == "" {
+			notes = defaultChangelogForVersion(curVer, st.Language)
+		}
+		title := strings.TrimSpace(rec.Title)
+		if title == "" {
+			title = "Siphon v" + curVer
+		}
+		relURL := rec.ReleaseURL
+		if relURL == "" {
+			relURL = githubReleasesPageURL
+		}
+		return PostUpdateNotice{
+			Show:        true,
+			Version:     curVer,
+			FromVersion: normalizeVersion(rec.FromVersion),
+			Title:       title,
+			Notes:       notes,
+			ReleaseURL:  relURL,
+			PublishedAt: rec.PublishedAt,
+		}
+	}
+
+	// 2. Manual upgrade via downloaded .exe: settings.json persisted an older LastSeenVersion.
+	lastSeen := normalizeVersion(st.LastSeenVersion)
+	if lastSeen == "" {
+		// First-time install: record current version quietly without showing an "updated" modal.
+		st.LastSeenVersion = curVer
+		_, _ = a.eng.SaveSettings(st)
+		return PostUpdateNotice{Show: false, Version: curVer}
+	}
+	if compareSemver(curVer, lastSeen) > 0 {
+		notice := a.buildChangelogNotice(curVer, lastSeen, st.Language)
+		notice.Show = true
+		return notice
+	}
+
+	return PostUpdateNotice{Show: false, Version: curVer}
+}
+
+func (a *App) GetCurrentReleaseNotes() PostUpdateNotice {
+	st := a.eng.GetSettings()
+	curVer := normalizeVersion(appVersion)
+	notice := a.buildChangelogNotice(curVer, "", st.Language)
+	notice.Show = true
+	return notice
+}
+
+func (a *App) buildChangelogNotice(version, fromVersion, lang string) PostUpdateNotice {
+	notice := PostUpdateNotice{
+		Version:     version,
+		FromVersion: fromVersion,
+		Title:       "Siphon v" + version,
+		Notes:       defaultChangelogForVersion(version, lang),
+		ReleaseURL:  githubReleasesPageURL,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if rel, err := a.updater.fetchReleaseByVersion(ctx, version); err == nil && rel != nil {
+		if strings.TrimSpace(rel.Name) != "" {
+			notice.Title = strings.TrimSpace(rel.Name)
+		}
+		if strings.TrimSpace(rel.Body) != "" {
+			notice.Notes = strings.TrimSpace(rel.Body)
+		}
+		if rel.HTMLURL != "" {
+			if _, err := validateReleaseAssetURL(rel.HTMLURL); err == nil {
+				notice.ReleaseURL = rel.HTMLURL
+			}
+		}
+		notice.PublishedAt = strings.TrimSpace(rel.PublishedAt)
+	}
+	return notice
+}
+
+func (a *App) DismissPostUpdateNotice() error {
+	a.updater.clearPendingUpdate()
+	st := a.eng.GetSettings()
+	curVer := normalizeVersion(appVersion)
+	if normalizeVersion(st.LastSeenVersion) != curVer {
+		st.LastSeenVersion = curVer
+		_, err := a.eng.SaveSettings(st)
+		return err
+	}
+	return nil
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
