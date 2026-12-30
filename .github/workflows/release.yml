@@ -74,12 +74,19 @@ jobs:
           }
 
           $notes = @(
-            "## Siphon $($env:TAG_NAME) (Windows Desktop & Extension)",
+            "## Siphon $($env:TAG_NAME) (Windows 64-bit — Intel & AMD)",
             "",
-            "- **Installer (.exe)**: ``Siphon-Setup-v$($env:RELEASE_VERSION)-windows-amd64.exe`` (choose install drive & folder, shortcuts, Start with Windows, auto-extract extension)",
-            "- **Portable (.zip)**: ``Siphon-v$($env:RELEASE_VERSION)-windows-amd64-portable.zip``",
+            "### Downloads",
+            "- **Installer (.exe)**: ``Siphon-Setup-v$($env:RELEASE_VERSION)-windows-x64.exe`` (Intel & AMD 64-bit — choose install drive & folder, shortcuts, Start with Windows, clean upgrade preserving settings)",
+            "- **Portable (.zip)**: ``Siphon-v$($env:RELEASE_VERSION)-windows-x64-portable.zip`` (Intel & AMD 64-bit)",
             "- **Browser Extension (.zip)**: ``Siphon-Extension-v$($env:RELEASE_VERSION).zip`` (required for Chrome, Brave, Edge, Opera, Vivaldi)",
             "- **Checksums**: ``SHA256SUMS.txt``",
+            "",
+            "### Highlights / Novidades",
+            "- Aplicativo Desktop Windows com acelerador de downloads multi-conexao (ate 16x), controle de banda e fila persistente",
+            "- Suporte a aceleracao de hardware NVIDIA (NVENC), Intel (Quick Sync), AMD (AMF) e CPU (Intel/AMD) com deteccao automatica",
+            "- Deteccao universal de videos, HLS/DASH, audios e imagens em qualquer site e players embutidos",
+            "- Notificacao automatica de novas versoes do GitHub Releases com instalacao em 1 clique e resumo das novidades",
             "",
             "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
           ) -join "`n"

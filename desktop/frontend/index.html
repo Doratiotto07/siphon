@@ -50,6 +50,7 @@
             <rect x="3" y="14" width="7" height="7" rx="1.5"/>
           </svg>
           <span data-i18n="navOverview">Visao geral</span>
+          <span id="nav-update-dot" class="nav-dot" hidden aria-label="Update available"></span>
         </button>
         <button class="nav-item" data-view="downloads" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -100,8 +101,35 @@
             <h1 data-i18n="overviewTitle">Visao geral</h1>
             <p class="subtitle" data-i18n="overviewSubtitle">Motor local em Go rodando em segundo plano para a extensao Siphon.</p>
           </div>
-          <button id="refresh-status-btn" class="btn btn-secondary" type="button" data-i18n="refresh">Atualizar</button>
+          <div class="view-head-actions">
+            <button id="check-updates-btn" class="btn btn-secondary" type="button" data-i18n="checkUpdatesBtn">Verificar atualizacoes</button>
+            <button id="refresh-status-btn" class="btn btn-secondary" type="button" data-i18n="refresh">Atualizar</button>
+          </div>
         </header>
+
+        <div id="update-banner" class="update-banner glass-card" hidden>
+          <div class="update-banner-top">
+            <div class="alert-copy">
+              <div class="update-title-row">
+                <span class="pill is-ok" id="update-ver-pill">v1.2.1</span>
+                <strong id="update-banner-title" data-i18n="updateAvailableTitle">Nova atualizacao disponivel</strong>
+              </div>
+              <span id="update-banner-desc" data-i18n="updateAvailableDesc">Uma nova versao do Siphon foi publicada no GitHub Releases. Suas configuracoes serao preservadas.</span>
+            </div>
+            <div class="update-banner-actions">
+              <button id="update-preview-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="seeWhatsNew">Ver novidades</button>
+              <button id="update-install-btn" class="btn btn-primary btn-sm" type="button" data-i18n="updateNowBtn">Atualizar agora</button>
+              <button id="update-dismiss-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="laterBtn">Depois</button>
+            </div>
+          </div>
+          <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+            <div class="dl-progress-track">
+              <div id="update-progress-fill" class="dl-progress-fill" style="width: 0%;"></div>
+            </div>
+            <div id="update-progress-text" class="update-progress-text"></div>
+          </div>
+          <div id="update-error-text" class="inline-error" hidden></div>
+        </div>
 
         <div id="ext-warning-banner" class="alert-banner" hidden>
           <div class="alert-copy">
@@ -504,6 +532,20 @@
         </article>
 
         <article class="panel">
+          <div class="panel-section-head" data-i18n="updatesSectionTitle">Atualizacoes do aplicativo</div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" id="settings-update-title" data-i18n="updatesStatusLabel">Versao instalada</h2>
+              <p id="settings-update-desc" class="panel-desc" data-i18n="updatesStatusDesc">Verifica automaticamente novas versoes no GitHub Releases.</p>
+            </div>
+            <div class="band-controls">
+              <button id="settings-whats-new-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="whatsNewCurrentBtn">Novidades</button>
+              <button id="settings-check-updates-btn" class="btn btn-primary btn-sm" type="button" data-i18n="checkUpdatesBtn">Verificar atualizacoes</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel">
           <div class="panel-section-head" data-i18n="disabledSitesTitle">Sites silenciados</div>
           <form id="add-site-form" class="site-add-form">
             <input id="new-site-input" class="input" type="text" placeholder="ex.: instagram.com" autocomplete="off">
@@ -514,6 +556,32 @@
       </section>
     </main>
   </div>
+
+  <!-- WHAT'S NEW / UPDATE CHANGELOG MODAL -->
+  <div id="changelog-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="changelog-modal-title">
+    <div class="modal-dialog glass-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-badge-row">
+            <span id="changelog-kicker" class="pill is-ok">Atualizado</span>
+            <span id="changelog-version-badge" class="tag-mini is-accent">v1.2.0</span>
+          </div>
+          <h2 id="changelog-modal-title" class="modal-title">Novidades da atualizacao</h2>
+          <p id="changelog-modal-sub" class="modal-subtitle"></p>
+        </div>
+        <button id="changelog-close-x" class="modal-close-btn" type="button" aria-label="Close">x</button>
+      </div>
+      <div id="changelog-body" class="modal-body"></div>
+      <div class="modal-footer">
+        <button id="changelog-github-btn" class="btn btn-secondary" type="button" data-i18n="viewOnGithub">Ver no GitHub</button>
+        <div class="modal-footer-right">
+          <button id="changelog-install-btn" class="btn btn-primary" type="button" hidden data-i18n="updateNowBtn">Atualizar agora</button>
+          <button id="changelog-ok-btn" class="btn btn-primary" type="button" data-i18n="gotItBtn">Entendi</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 </body>
 </html>
