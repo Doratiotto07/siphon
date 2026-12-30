@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -32,12 +33,24 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no thumbnail available")
 		return
 	}
-	if _, err := s.validator.Validate(r.Context(), item.RawThumbURL); err != nil {
+	parsedThumb, err := s.validator.Validate(r.Context(), item.RawThumbURL)
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "blocked thumbnail URL")
 		return
 	}
+	safeScheme := "https"
+	if strings.EqualFold(parsedThumb.Scheme, "http") {
+		safeScheme = "http"
+	}
+	cleanThumbURL := &url.URL{
+		Scheme:   safeScheme,
+		Host:     parsedThumb.Host,
+		Path:     parsedThumb.Path,
+		RawPath:  parsedThumb.RawPath,
+		RawQuery: parsedThumb.RawQuery,
+	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, item.RawThumbURL, nil)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, cleanThumbURL.String(), nil)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "failed to create thumbnail request")
 		return

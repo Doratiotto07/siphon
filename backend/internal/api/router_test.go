@@ -58,6 +58,15 @@ func TestHealthAndCORSProtection(t *testing.T) {
 		t.Fatalf("expected 403 for untrusted origin, got %d", recEvil.Code)
 	}
 
+	// Spoofed loopback subdomain Origin must be blocked.
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/api/v1/inspect", bytes.NewReader([]byte(`{}`)))
+	reqSpoof.Header.Set("Origin", "http://127.0.0.1.evil.com")
+	recSpoof := httptest.NewRecorder()
+	handler.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for spoofed loopback origin, got %d", recSpoof.Code)
+	}
+
 	// Trusted extension Origin without token fails with 401 when token is configured.
 	reqNoTok := httptest.NewRequest(http.MethodPost, "/api/v1/downloads", bytes.NewReader([]byte(`{"video_id":"abc"}`)))
 	reqNoTok.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
