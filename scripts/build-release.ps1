@@ -87,7 +87,7 @@ $SetupExeSrc = Join-Path $InstallerDir "build\bin\Siphon-Setup.exe"
 if (-not (Test-Path $SetupExeSrc)) {
     throw "Expected $SetupExeSrc was not produced."
 }
-$SetupExeRelease = Join-Path $Dist "Siphon-Setup-v$Version-windows-amd64.exe"
+$SetupExeRelease = Join-Path $Dist "Siphon-Setup-v$Version-windows-x64.exe"
 Copy-Item -Force $SetupExeSrc $SetupExeRelease
 
 # 5. Build Portable ZIP package
@@ -99,7 +99,7 @@ Copy-Item -Force $ExtZipRelease (Join-Path $StagePortable "Siphon-Extension.zip"
 if (Test-Path (Join-Path $Root "README.md")) { Copy-Item -Force (Join-Path $Root "README.md") $StagePortable }
 if (Test-Path (Join-Path $Root "README.en.md")) { Copy-Item -Force (Join-Path $Root "README.en.md") $StagePortable }
 
-$PortableZip = Join-Path $Dist "Siphon-v$Version-windows-amd64-portable.zip"
+$PortableZip = Join-Path $Dist "Siphon-v$Version-windows-x64-portable.zip"
 Write-Host "==> Creating portable archive -> $PortableZip"
 Compress-Archive -Path (Join-Path $StagePortable "*") -DestinationPath $PortableZip -Force
 Remove-Item -Recurse -Force $StagePortable
