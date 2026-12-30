@@ -3,7 +3,9 @@ package detector
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -49,6 +51,7 @@ type VideoItem struct {
 	Title          string          `json:"title"`
 	PageURL        string          `json:"page_url"`
 	MediaURL       string          `json:"-"`
+	AudioURL       string          `json:"-"`
 	Referer        string          `json:"-"`
 	UserAgent      string          `json:"-"`
 	DurationSec    float64         `json:"duration_sec"`
@@ -208,47 +211,62 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 	// 2. Fallback path: evaluate browser-captured candidates (.m3u8, .mpd, .mp4, .webm).
 	filtered := FilterCandidates(req.Candidates)
 	seen := make(map[string]struct{})
+	type probedItem struct {
+		item     VideoItem
+		hasVideo bool
+		hasAudio bool
+		assetID  string
+		bitrate  int64
+	}
+	var probed []probedItem
+
 	for _, c := range filtered {
-		if _, exists := seen[c.URL]; exists {
+		cleanURL := StripByteRangeParams(c.URL)
+		if _, exists := seen[cleanURL]; exists {
 			continue
 		}
-		if _, err := s.validator.Validate(ctx, c.URL); err != nil {
+		if _, err := s.validator.Validate(ctx, cleanURL); err != nil {
 			continue
 		}
-		seen[c.URL] = struct{}{}
+		seen[cleanURL] = struct{}{}
 
 		if c.DRMProtected {
 			resp.Videos = append(resp.Videos, s.put(VideoItem{
 				Title:          firstNonEmpty(c.Title, req.PageTitle, "Video protegido"),
 				PageURL:        resp.PageURL,
-				MediaURL:       c.URL,
+				MediaURL:       cleanURL,
 				RawThumbURL:    c.Poster,
 				BestResolution: "DRM",
 				Ext:            "mp4",
-				SourceType:     normalizeSourceType(c.SourceType, c.URL, c.MimeType),
+				SourceType:     normalizeSourceType(c.SourceType, cleanURL, c.MimeType),
 				DRMProtected:   true,
 				Note:           "Video protegido por DRM (EME detectado). Nao e possivel baixar.",
 			}))
 			continue
 		}
 
+		meta := DecodeStreamMeta(cleanURL, c.MimeType)
 		item := VideoItem{
-			Title:       firstNonEmpty(c.Title, req.PageTitle, titleFromURL(c.URL)),
+			Title:       firstNonEmpty(c.Title, req.PageTitle, titleFromURL(cleanURL)),
 			PageURL:     resp.PageURL,
-			MediaURL:    c.URL,
+			MediaURL:    cleanURL,
 			Referer:     referer,
 			UserAgent:   userAgent,
 			DurationSec: c.DurationSec,
 			Width:       c.Width,
 			Height:      c.Height,
 			RawThumbURL: c.Poster,
-			SourceType:  normalizeSourceType(c.SourceType, c.URL, c.MimeType),
-			Ext:         extFromURL(c.URL),
+			SourceType:  normalizeSourceType(c.SourceType, cleanURL, c.MimeType),
+			Ext:         extFromURL(cleanURL),
+			HasAudio:    meta.HasAudio,
+			IsAudioOnly: meta.HasAudio && !meta.HasVideo,
 		}
 
 		// Try probing direct/manifest metadata briefly.
+		hasVideo := meta.HasVideo
+		hasAudio := meta.HasAudio
 		probeCtx, pCancel := context.WithTimeout(ctx, 8*time.Second)
-		if info, err := ProbeMedia(probeCtx, s.ffprobeBin, c.URL, referer, userAgent); err == nil {
+		if info, err := ProbeMedia(probeCtx, s.ffprobeBin, cleanURL, referer, userAgent); err == nil {
 			if info.Width > item.Width {
 				item.Width = info.Width
 			}
@@ -261,13 +279,17 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 			if info.FPS > 0 {
 				item.FPS = info.FPS
 			}
+			if info.HasVideo || info.HasAudio {
+				hasVideo = info.HasVideo
+				hasAudio = info.HasAudio
+			}
 		}
 		pCancel()
 
 		// For HLS/DASH without exact dimensions, also try yt-dlp on the manifest URL.
 		if (item.SourceType == "hls" || item.SourceType == "dash") && item.Height == 0 {
 			mCtx, mCancel := context.WithTimeout(ctx, 10*time.Second)
-			if mItems, err := s.inspectWithYTDLP(mCtx, c.URL, referer, userAgent, false); err == nil && len(mItems) > 0 {
+			if mItems, err := s.inspectWithYTDLP(mCtx, cleanURL, referer, userAgent, false); err == nil && len(mItems) > 0 {
 				m := mItems[0]
 				if m.Height > item.Height {
 					item.Height = m.Height
@@ -283,18 +305,106 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 			mCancel()
 		}
 
-		item.BestResolution = FormatResolutionLabel(item.Height, item.FPS, item.SourceType)
-		if len(item.Qualities) == 0 {
-			item.Qualities = BuildDefaultQualities(item.BestResolution, item.Height, item.FPS)
+		if !hasVideo && !hasAudio {
+			// Unknown metadata: treat as combined video+audio unless explicitly audio-only.
+			hasVideo = !item.IsAudioOnly
+			hasAudio = true
 		}
-		if item.RawThumbURL == "" && s.ffmpegBin != "" {
-			item.ID = newID()
-			thumbPath := filepath.Join(s.thumbDir, item.ID+".jpg")
-			tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
-			if err := ExtractFrameThumb(tCtx, s.ffmpegBin, c.URL, referer, userAgent, thumbPath); err == nil {
-				item.LocalThumbPath = thumbPath
+		item.HasAudio = hasAudio
+		item.IsAudioOnly = hasAudio && !hasVideo
+
+		probed = append(probed, probedItem{
+			item:     item,
+			hasVideo: hasVideo,
+			hasAudio: hasAudio,
+			assetID:  meta.AssetID,
+			bitrate:  meta.Bitrate,
+		})
+	}
+
+	// Pair separate video-only and audio-only streams (Instagram/Facebook DASH MP4s)
+	// and keep the highest-quality video track per asset.
+	audioByAsset := make(map[string]probedItem)
+	var fallbackAudio *probedItem
+	bestVideoByAsset := make(map[string]probedItem)
+	var orderedAssets []string
+	var standaloneVideos []probedItem
+	var standaloneAudios []probedItem
+
+	for _, p := range probed {
+		if p.hasAudio && !p.hasVideo {
+			if p.assetID != "" {
+				if prev, ok := audioByAsset[p.assetID]; !ok || p.bitrate >= prev.bitrate {
+					audioByAsset[p.assetID] = p
+				}
+			} else if fallbackAudio == nil || p.bitrate >= fallbackAudio.bitrate {
+				cp := p
+				fallbackAudio = &cp
 			}
-			tCancel()
+			standaloneAudios = append(standaloneAudios, p)
+			continue
+		}
+		if p.assetID != "" {
+			prev, exists := bestVideoByAsset[p.assetID]
+			if !exists {
+				orderedAssets = append(orderedAssets, p.assetID)
+				bestVideoByAsset[p.assetID] = p
+			} else if p.item.Height > prev.item.Height ||
+				(p.item.Height == prev.item.Height && p.item.FPS > prev.item.FPS) ||
+				(p.item.Height == prev.item.Height && p.item.FPS == prev.item.FPS && p.bitrate > prev.bitrate) {
+				bestVideoByAsset[p.assetID] = p
+			}
+			continue
+		}
+		standaloneVideos = append(standaloneVideos, p)
+	}
+
+	finalList := make([]VideoItem, 0, len(orderedAssets)+len(standaloneVideos))
+	for _, aid := range orderedAssets {
+		pv := bestVideoByAsset[aid]
+		if !pv.hasAudio {
+			if pa, ok := audioByAsset[aid]; ok {
+				pv.item.AudioURL = pa.item.MediaURL
+				pv.item.HasAudio = true
+			} else if fallbackAudio != nil {
+				pv.item.AudioURL = fallbackAudio.item.MediaURL
+				pv.item.HasAudio = true
+			}
+		}
+		finalList = append(finalList, pv.item)
+	}
+	for _, pv := range standaloneVideos {
+		if !pv.hasAudio && fallbackAudio != nil {
+			pv.item.AudioURL = fallbackAudio.item.MediaURL
+			pv.item.HasAudio = true
+		}
+		finalList = append(finalList, pv.item)
+	}
+	if len(finalList) == 0 && len(standaloneAudios) > 0 {
+		for _, pa := range standaloneAudios {
+			finalList = append(finalList, pa.item)
+		}
+	}
+
+	for _, item := range finalList {
+		if item.IsAudioOnly {
+			item.BestResolution = "Audio"
+			item.Ext = "mp3"
+			item.Qualities = BuildDefaultQualities("Audio", 0, 0)
+		} else {
+			item.BestResolution = FormatResolutionLabel(item.Height, item.FPS, item.SourceType)
+			if len(item.Qualities) == 0 {
+				item.Qualities = BuildDefaultQualities(item.BestResolution, item.Height, item.FPS)
+			}
+			if item.RawThumbURL == "" && s.ffmpegBin != "" {
+				item.ID = newID()
+				thumbPath := filepath.Join(s.thumbDir, item.ID+".jpg")
+				tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
+				if err := ExtractFrameThumb(tCtx, s.ffmpegBin, item.MediaURL, referer, userAgent, thumbPath); err == nil {
+					item.LocalThumbPath = thumbPath
+				}
+				tCancel()
+			}
 		}
 		resp.Videos = append(resp.Videos, s.put(item))
 	}
@@ -309,7 +419,7 @@ func FilterCandidates(candidates []Candidate) []Candidate {
 	var out []Candidate
 	seen := make(map[string]struct{})
 	for _, c := range candidates {
-		raw := strings.TrimSpace(c.URL)
+		raw := StripByteRangeParams(strings.TrimSpace(c.URL))
 		if raw == "" {
 			continue
 		}
@@ -328,6 +438,90 @@ func FilterCandidates(candidates []Candidate) []Candidate {
 	}
 	// Prefer master HLS/DASH playlists over plain direct fragments if URLs share base.
 	return out
+}
+
+// StripByteRangeParams removes Instagram/Facebook DASH byte-range parameters
+// so the resulting URL points to the complete signed media file instead of one chunk.
+func StripByteRangeParams(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := parsed.Query()
+	if !q.Has("bytestart") && !q.Has("byteend") {
+		return rawURL
+	}
+	q.Del("bytestart")
+	q.Del("byteend")
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+type StreamMeta struct {
+	AssetID  string
+	HasVideo bool
+	HasAudio bool
+	Bitrate  int64
+}
+
+// DecodeStreamMeta extracts Instagram/Facebook efg metadata (base64 JSON)
+// to distinguish video-only and audio-only streams and pair them by asset ID.
+func DecodeStreamMeta(rawURL, mimeType string) StreamMeta {
+	var meta StreamMeta
+	lowerMime := strings.ToLower(mimeType)
+	if strings.HasPrefix(lowerMime, "audio/") {
+		meta.HasAudio = true
+	} else if strings.HasPrefix(lowerMime, "video/") {
+		meta.HasVideo = true
+	}
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return meta
+	}
+	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m4a") {
+		meta.HasAudio = true
+		meta.HasVideo = false
+	}
+
+	efgRaw := parsed.Query().Get("efg")
+	if efgRaw == "" {
+		return meta
+	}
+	decoded, err := base64.StdEncoding.DecodeString(efgRaw)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(efgRaw)
+		if err != nil {
+			return meta
+		}
+	}
+	var payload struct {
+		VEncodeTag string          `json:"vencode_tag"`
+		AssetID    json.RawMessage `json:"xpv_asset_id"`
+		Bitrate    int64           `json:"bitrate"`
+	}
+	if err := json.Unmarshal(decoded, &payload); err != nil {
+		return meta
+	}
+	if len(payload.AssetID) > 0 {
+		rawID := strings.Trim(strings.TrimSpace(string(payload.AssetID)), `"`)
+		if rawID != "" && rawID != "null" {
+			meta.AssetID = rawID
+		}
+	}
+	meta.Bitrate = payload.Bitrate
+	tag := strings.ToLower(payload.VEncodeTag)
+	if strings.Contains(tag, "audio") || strings.Contains(tag, "heaac") || strings.Contains(tag, "aac_") || strings.Contains(tag, "opus") {
+		meta.HasAudio = true
+		meta.HasVideo = false
+	} else if strings.Contains(tag, "progressive") {
+		meta.HasVideo = true
+		meta.HasAudio = true
+	} else if tag != "" {
+		meta.HasVideo = true
+		meta.HasAudio = false
+	}
+	return meta
 }
 
 func isIgnoredMediaSegment(rawURL string) bool {

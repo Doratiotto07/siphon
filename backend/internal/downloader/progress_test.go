@@ -91,3 +91,37 @@ func TestZipDirectory(t *testing.T) {
 		t.Fatalf("unexpected zip contents: %+v", r.File)
 	}
 }
+
+func TestNeedsMP4Transcode(t *testing.T) {
+	v, a := NeedsMP4Transcode(mp4CodecInfo{
+		HasVideo: true, VideoCodec: "h264", PixFmt: "yuv420p",
+		HasAudio: true, AudioCodec: "aac", AudioProfile: "LC",
+	})
+	if v || a {
+		t.Fatalf("expected h264/yuv420p + aac LC to skip transcode, got v=%v a=%v", v, a)
+	}
+
+	v, a = NeedsMP4Transcode(mp4CodecInfo{
+		HasVideo: true, VideoCodec: "vp9", PixFmt: "yuv420p",
+		HasAudio: true, AudioCodec: "aac", AudioProfile: "HE-AAC",
+	})
+	if !v || !a {
+		t.Fatalf("expected vp9 + HE-AAC to transcode both, got v=%v a=%v", v, a)
+	}
+
+	v, a = NeedsMP4Transcode(mp4CodecInfo{
+		HasVideo: true, VideoCodec: "av1", PixFmt: "yuv420p10le",
+		HasAudio: true, AudioCodec: "aac", AudioProfile: "LC",
+	})
+	if !v || a {
+		t.Fatalf("expected av1 10-bit + aac LC to transcode video only, got v=%v a=%v", v, a)
+	}
+
+	v, a = NeedsMP4Transcode(mp4CodecInfo{
+		HasVideo: true, VideoCodec: "h264", PixFmt: "yuv420p",
+		HasAudio: true, AudioCodec: "opus", AudioProfile: "",
+	})
+	if v || !a {
+		t.Fatalf("expected h264 + opus to transcode audio only, got v=%v a=%v", v, a)
+	}
+}

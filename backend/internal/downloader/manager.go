@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -195,7 +197,7 @@ func BuildFormatArgs(quality, audioBitrate, container string) []string {
 	}
 	return []string{
 		"-f", selector,
-		"-S", "res,fps,vbr,abr,ext:mp4:m4a",
+		"-S", "res,fps,vcodec:h264,acodec:m4a,vbr,abr,ext:mp4:m4a",
 		"--merge-output-format", container,
 	}
 }
@@ -315,15 +317,40 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		s.Percent = 0
 	})
 
-	filePath, err := m.executeYTDLP(ctx, j, "mp4")
-	if err != nil && ctx.Err() == nil && !IsAudioQuality(j.quality) {
-		// Fallback to MKV if best quality codecs could not be remuxed into MP4.
-		_ = cleanJobDir(j.dir)
-		m.update(j, func(s *JobSnapshot) {
-			s.Stage = StageMerging
-			s.Percent = 95
-		})
-		filePath, err = m.executeYTDLP(ctx, j, "mkv")
+	log.Printf("download[%s] start source=%s quality=%s has_audio_pair=%v title=%q", j.snapshot.ID, j.video.SourceType, j.quality, j.video.AudioURL != "", j.video.Title)
+
+	var filePath string
+	var err error
+	if j.video.AudioURL != "" && m.ffmpegBin != "" {
+		// Paired separate video+audio streams (e.g., Instagram/Facebook DASH MP4s).
+		filePath, err = m.executeDirectFFmpeg(ctx, j, "mp4")
+		if err != nil && ctx.Err() == nil && !IsAudioQuality(j.quality) {
+			_ = cleanJobDir(j.dir)
+			m.update(j, func(s *JobSnapshot) {
+				s.Stage = StageMerging
+				s.Percent = 90
+			})
+			filePath, err = m.executeDirectFFmpeg(ctx, j, "mkv")
+		}
+	} else {
+		filePath, err = m.executeYTDLP(ctx, j, "mp4")
+		if err != nil && ctx.Err() == nil && j.video.SourceType == "direct" && m.ffmpegBin != "" {
+			_ = cleanJobDir(j.dir)
+			m.update(j, func(s *JobSnapshot) {
+				s.Stage = StageDownloading
+				s.Percent = 10
+			})
+			filePath, err = m.executeDirectFFmpeg(ctx, j, "mp4")
+		}
+		if err != nil && ctx.Err() == nil && !IsAudioQuality(j.quality) {
+			// Fallback to MKV if best quality codecs could not be remuxed into MP4.
+			_ = cleanJobDir(j.dir)
+			m.update(j, func(s *JobSnapshot) {
+				s.Stage = StageMerging
+				s.Percent = 95
+			})
+			filePath, err = m.executeYTDLP(ctx, j, "mkv")
+		}
 	}
 
 	if ctx.Err() == context.Canceled {
@@ -337,6 +364,7 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		return
 	}
 	if err != nil {
+		log.Printf("download[%s] error: %s", j.snapshot.ID, compactDownloadError(err))
 		_ = os.RemoveAll(j.dir)
 		m.finish(j, StageError, 0, "", "", "", 0, compactDownloadError(err))
 		return
@@ -349,7 +377,18 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		return
 	}
 
-	ext := strings.TrimPrefix(filepath.Ext(filePath), ".")
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filePath), "."))
+	if ext == "mp4" && !IsAudioQuality(j.quality) && m.ffmpegBin != "" {
+		if compatPath, convErr := m.ensureMP4Compatibility(ctx, j, filePath); convErr == nil {
+			filePath = compatPath
+			if newStat, sErr := os.Stat(filePath); sErr == nil {
+				stat = newStat
+			}
+		} else {
+			log.Printf("download[%s] compatibility check/transcode skipped: %s", j.snapshot.ID, convErr)
+		}
+	}
+
 	filename := security.SanitizeFilename(j.video.Title, ext)
 	m.finish(j, StageReady, 100, filePath, filename, "/api/v1/downloads/"+j.snapshot.ID+"/file", stat.Size(), "")
 }
@@ -478,6 +517,247 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 	}
 
 	return findOutputFile(j.dir)
+}
+
+func (m *Manager) executeDirectFFmpeg(ctx context.Context, j *job, container string) (string, error) {
+	headers := buildDirectFFmpegHeaders(j.video.Referer, j.video.UserAgent)
+	addInput := func(args []string, mediaURL string) []string {
+		if headers != "" {
+			args = append(args, "-headers", headers)
+		}
+		return append(args, "-i", mediaURL)
+	}
+
+	args := []string{"-y", "-loglevel", "error"}
+	var outPath string
+
+	if IsAudioQuality(j.quality) {
+		srcURL := j.video.MediaURL
+		if j.video.AudioURL != "" {
+			srcURL = j.video.AudioURL
+		}
+		args = addInput(args, srcURL)
+		audioFmt := strings.TrimPrefix(j.quality, "audio-")
+		outPath = filepath.Join(j.dir, "output."+audioFmt)
+		br := NormalizeAudioBitrate(j.audioBitrate)
+		switch audioFmt {
+		case "mp3":
+			args = append(args, "-vn", "-c:a", "libmp3lame")
+			if br != "0" {
+				args = append(args, "-b:a", br+"k")
+			} else {
+				args = append(args, "-q:a", "0")
+			}
+		case "wav":
+			args = append(args, "-vn", "-c:a", "pcm_s16le")
+		case "flac":
+			args = append(args, "-vn", "-c:a", "flac")
+		case "m4a":
+			args = append(args, "-vn", "-c:a", "aac")
+			if br != "0" {
+				args = append(args, "-b:a", br+"k")
+			}
+		case "opus":
+			args = append(args, "-vn", "-c:a", "libopus")
+			if br != "0" {
+				args = append(args, "-b:a", br+"k")
+			}
+		default:
+			args = append(args, "-vn", "-c:a", "libmp3lame", "-q:a", "0")
+			outPath = filepath.Join(j.dir, "output.mp3")
+		}
+		args = append(args, outPath)
+	} else {
+		args = addInput(args, j.video.MediaURL)
+		if j.video.AudioURL != "" {
+			args = addInput(args, j.video.AudioURL)
+			args = append(args, "-map", "0:v:0", "-map", "1:a:0?")
+		}
+		args = append(args, "-c", "copy")
+		if container == "mp4" {
+			args = append(args, "-movflags", "+faststart")
+		}
+		outPath = filepath.Join(j.dir, "output."+container)
+		args = append(args, outPath)
+	}
+
+	m.update(j, func(s *JobSnapshot) {
+		s.Stage = StageMerging
+		s.Percent = 50
+	})
+
+	cmd := exec.CommandContext(ctx, m.ffmpegBin, args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("ffmpeg failed: %s", msg)
+		}
+		return "", err
+	}
+	return outPath, nil
+}
+
+func buildDirectFFmpegHeaders(referer, userAgent string) string {
+	var b strings.Builder
+	if r := security.SanitizeHeaderValue(referer); r != "" {
+		b.WriteString("Referer: ")
+		b.WriteString(r)
+		b.WriteString("\r\n")
+	}
+	if ua := security.SanitizeHeaderValue(userAgent); ua != "" {
+		b.WriteString("User-Agent: ")
+		b.WriteString(ua)
+		b.WriteString("\r\n")
+	}
+	return b.String()
+}
+
+type mp4CodecInfo struct {
+	HasVideo     bool
+	VideoCodec   string
+	PixFmt       string
+	HasAudio     bool
+	AudioCodec   string
+	AudioProfile string
+}
+
+func NeedsMP4Transcode(info mp4CodecInfo) (transcodeVideo, transcodeAudio bool) {
+	if info.HasVideo {
+		if !strings.EqualFold(info.VideoCodec, "h264") || !strings.EqualFold(info.PixFmt, "yuv420p") {
+			transcodeVideo = true
+		}
+	}
+	if info.HasAudio {
+		isAAC := strings.EqualFold(info.AudioCodec, "aac")
+		isHEAAC := strings.Contains(strings.ToUpper(info.AudioProfile), "HE-AAC")
+		if !isAAC || isHEAAC {
+			transcodeAudio = true
+		}
+	}
+	return transcodeVideo, transcodeAudio
+}
+
+func (m *Manager) findFFprobeBin() string {
+	if m.ffmpegBin != "" {
+		dir := filepath.Dir(m.ffmpegBin)
+		for _, name := range []string{"ffprobe.exe", "ffprobe"} {
+			candidate := filepath.Join(dir, name)
+			if _, err := os.Stat(candidate); err == nil {
+				return candidate
+			}
+		}
+	}
+	if p, err := exec.LookPath("ffprobe"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func (m *Manager) probeMP4Codecs(ctx context.Context, path string) (mp4CodecInfo, error) {
+	ffprobeBin := m.findFFprobeBin()
+	if ffprobeBin == "" {
+		return mp4CodecInfo{}, fmt.Errorf("ffprobe unavailable")
+	}
+	cmd := exec.CommandContext(ctx, ffprobeBin,
+		"-v", "error",
+		"-print_format", "json",
+		"-show_entries", "stream=codec_type,codec_name,profile,pix_fmt",
+		path,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return mp4CodecInfo{}, err
+	}
+	var parsed struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			Profile   string `json:"profile"`
+			PixFmt    string `json:"pix_fmt"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return mp4CodecInfo{}, err
+	}
+	var info mp4CodecInfo
+	for _, st := range parsed.Streams {
+		switch st.CodecType {
+		case "video":
+			if !info.HasVideo {
+				info.HasVideo = true
+				info.VideoCodec = st.CodecName
+				info.PixFmt = st.PixFmt
+			}
+		case "audio":
+			if !info.HasAudio {
+				info.HasAudio = true
+				info.AudioCodec = st.CodecName
+				info.AudioProfile = st.Profile
+			}
+		}
+	}
+	return info, nil
+}
+
+// ensureMP4Compatibility transcodes non-H.264/non-AAC-LC streams (such as Instagram/YouTube
+// VP9, AV1 or HE-AAC) into universally playable H.264 (yuv420p) + AAC-LC MP4 with faststart
+// so WhatsApp, iOS, Android and Windows accept the file.
+func (m *Manager) ensureMP4Compatibility(ctx context.Context, j *job, srcPath string) (string, error) {
+	info, err := m.probeMP4Codecs(ctx, srcPath)
+	if err != nil {
+		return "", err
+	}
+	transcodeVideo, transcodeAudio := NeedsMP4Transcode(info)
+	if !transcodeVideo && !transcodeAudio {
+		return srcPath, nil
+	}
+
+	log.Printf("download[%s] converting mp4 for WhatsApp/universal compatibility (video=%s/%s -> h264/yuv420p:%v, audio=%s/%s -> aac-lc:%v)",
+		j.snapshot.ID, info.VideoCodec, info.PixFmt, transcodeVideo, info.AudioCodec, info.AudioProfile, transcodeAudio)
+
+	m.update(j, func(s *JobSnapshot) {
+		s.Stage = StageMerging
+		s.Percent = 96
+	})
+
+	outPath := filepath.Join(j.dir, "compat.mp4")
+	args := []string{"-y", "-loglevel", "error", "-i", srcPath}
+	if transcodeVideo {
+		args = append(args,
+			"-c:v", "libx264",
+			"-preset", "veryfast",
+			"-crf", "20",
+			"-pix_fmt", "yuv420p",
+		)
+	} else {
+		args = append(args, "-c:v", "copy")
+	}
+	if transcodeAudio {
+		args = append(args,
+			"-c:a", "aac",
+			"-profile:a", "aac_low",
+			"-b:a", "160k",
+			"-ac", "2",
+		)
+	} else if info.HasAudio {
+		args = append(args, "-c:a", "copy")
+	}
+	args = append(args, "-movflags", "+faststart", outPath)
+
+	cmd := exec.CommandContext(ctx, m.ffmpegBin, args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("ffmpeg compat transcode failed: %s", msg)
+		}
+		return "", err
+	}
+	_ = os.Remove(srcPath)
+	return outPath, nil
 }
 
 func ZipDirectory(srcDir, zipPath string) error {
