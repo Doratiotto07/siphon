@@ -448,35 +448,44 @@ Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $cmd -WindowStyle Hidden
 }
 
 func unzipSecure(data []byte, destDir string) error {
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err
 	}
-	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
 
 	for _, f := range zr.File {
+		if strings.Contains(f.Name, "..") {
+			return fmt.Errorf("invalid archive entry: %s", f.Name)
+		}
 		rel := filepath.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
 		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
 			return fmt.Errorf("invalid archive entry: %s", f.Name)
 		}
-		outPath := filepath.Join(destDir, rel)
-		if !strings.HasPrefix(filepath.Clean(outPath)+string(os.PathSeparator), cleanDest) && filepath.Clean(outPath) != filepath.Clean(destDir) {
-			return fmt.Errorf("archive path escape blocked: %s", f.Name)
-		}
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(outPath, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o755); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-			return err
+		if dir := filepath.Dir(rel); dir != "." && dir != "" {
+			if err := root.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		dst, err := os.Create(outPath)
+		dst, err := root.Create(rel)
 		if err != nil {
 			_ = rc.Close()
 			return err

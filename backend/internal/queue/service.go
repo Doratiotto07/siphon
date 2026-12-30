@@ -882,9 +882,9 @@ func (s *Service) runYTDLP(ctx context.Context, item Item) error {
 			strings.Contains(lowMsg, "unable to extract") ||
 			strings.Contains(lowMsg, "please report this issue") {
 			if s.settings.Get().Language == "en" {
-				return errors.New("This site uses an embedded/protected player that blocks direct link extraction. Open the page in your browser, press Play, and use the Siphon extension to capture and send the live stream to Desktop.")
+				return errors.New("embedded player blocks direct link extraction; open the page in your browser, press Play, and use the Siphon extension")
 			}
-			return errors.New("Este site usa player embutido/protegido que bloqueia leitura direta por link. Abra a pagina no navegador, de Play no video e use a extensao Siphon para capturar o stream real e enviar para o Desktop.")
+			return errors.New("player embutido bloqueia leitura direta por link; abra a pagina no navegador, de Play no video e use a extensao Siphon")
 		}
 		return errors.New(msg)
 	}
