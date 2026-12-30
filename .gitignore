@@ -1,4 +1,11 @@
 backend/bin/
+desktop/build/
+desktop/embed/*.zip
+desktop/frontend/wailsjs/
+installer/build/
+installer/payload/
+installer/frontend/wailsjs/
+release-dist/
 *.exe
 *.tar.gz
 .env

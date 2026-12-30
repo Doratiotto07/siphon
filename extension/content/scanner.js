@@ -11,11 +11,31 @@
     }
   }
 
+  function querySelectorAllDeep(root, selector) {
+    const out = [];
+    const visited = new Set();
+    function walk(node) {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      if (node.querySelectorAll) {
+        for (const el of node.querySelectorAll(selector)) {
+          out.push(el);
+        }
+        for (const el of node.querySelectorAll("*")) {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      }
+    }
+    walk(root);
+    return out;
+  }
+
   function metaContent(selector) {
     const el = document.querySelector(selector);
     return el ? (el.getAttribute("content") || "").trim() : "";
   }
 
+  const isTopFrame = window.top === window.self;
   const pageTitle = (metaContent('meta[property="og:title"]') || document.title || "").trim();
   const ogImage = absoluteUrl(metaContent('meta[property="og:image"]'));
   const ogVideo = absoluteUrl(
@@ -29,7 +49,10 @@
     const key = item.drm_protected ? `drm:${item.url || pageTitle}` : item.url;
     if (!key || seen.has(key)) return;
     seen.add(key);
-    candidates.push(item);
+    candidates.push({
+      ...item,
+      referer: item.referer || window.location.href
+    });
   }
 
   if (ogVideo) {
@@ -41,19 +64,43 @@
     });
   }
 
-  const videos = Array.from(document.querySelectorAll("video"));
-  for (const video of videos) {
-    const hasDRM = Boolean(video.mediaKeys);
-    const poster = absoluteUrl(video.getAttribute("poster")) || ogImage;
-    const width = video.videoWidth || 0;
-    const height = video.videoHeight || 0;
-    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  // Drain streams captured by MAIN-world media_hook.js (Vidstack <media-player>, fetch/XHR #EXTM3U / <MPD).
+  try {
+    const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
+    if (rawBuf) {
+      const parsed = JSON.parse(rawBuf);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (!item || !item.url) continue;
+          push({
+            url: item.url,
+            title: item.title || pageTitle,
+            poster: ogImage,
+            referer: item.referer || window.location.href,
+            source_type: item.source_type || "direct",
+            mime_type: item.mime_type || ""
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed dataset buffer.
+  }
+
+  const mediaElements = querySelectorAllDeep(document, "video, audio");
+  for (const media of mediaElements) {
+    const isAudio = media.tagName === "AUDIO";
+    const hasDRM = Boolean(media.mediaKeys);
+    const poster = isAudio ? ogImage : (absoluteUrl(media.getAttribute("poster")) || ogImage);
+    const width = isAudio ? 0 : (media.videoWidth || 0);
+    const height = isAudio ? 0 : (media.videoHeight || 0);
+    const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
 
     const urls = [];
-    const directSrc = absoluteUrl(video.currentSrc || video.getAttribute("src"));
+    const directSrc = absoluteUrl(media.currentSrc || media.getAttribute("src"));
     if (directSrc) urls.push(directSrc);
 
-    for (const source of Array.from(video.querySelectorAll("source"))) {
+    for (const source of Array.from(media.querySelectorAll("source"))) {
       const src = absoluteUrl(source.getAttribute("src"));
       if (src) urls.push(src);
     }
@@ -61,7 +108,7 @@
     if (hasDRM && urls.length === 0) {
       push({
         url: window.location.href,
-        title: pageTitle || "Video protegido",
+        title: pageTitle || "Midia protegida",
         poster,
         width,
         height,
@@ -81,6 +128,7 @@
         height,
         duration_sec: duration,
         drm_protected: hasDRM,
+        mime_type: isAudio ? "audio/mpeg" : "",
         source_type: lower.includes(".m3u8") ? "hls" : lower.includes(".mpd") ? "dash" : "direct"
       });
     }
@@ -125,31 +173,34 @@
   }
 
   const images = [];
-  const seenImages = new Set();
-  for (const img of Array.from(document.querySelectorAll("img"))) {
-    const rect = img.getBoundingClientRect();
-    const natW = img.naturalWidth || 0;
-    const natH = img.naturalHeight || 0;
-    if ((rect.width < 160 || rect.height < 120) && (natW < 300 || natH < 200)) {
-      continue;
-    }
-    const fallbackUrl = pickBestSrcset(img) || absoluteUrl(img.currentSrc || img.getAttribute("src"));
-    if (!fallbackUrl || seenImages.has(fallbackUrl)) continue;
-    seenImages.add(fallbackUrl);
+  if (isTopFrame) {
+    const seenImages = new Set();
+    for (const img of querySelectorAllDeep(document, "img")) {
+      const rect = img.getBoundingClientRect();
+      const natW = img.naturalWidth || 0;
+      const natH = img.naturalHeight || 0;
+      if ((rect.width < 160 || rect.height < 120) && (natW < 300 || natH < 200)) {
+        continue;
+      }
+      const fallbackUrl = pickBestSrcset(img) || absoluteUrl(img.currentSrc || img.getAttribute("src"));
+      if (!fallbackUrl || seenImages.has(fallbackUrl)) continue;
+      seenImages.add(fallbackUrl);
 
-    const upgraded = upgradePinterestUrl(fallbackUrl);
-    images.push({
-      url: upgraded || fallbackUrl,
-      fallback_url: upgraded ? fallbackUrl : "",
-      preview_url: fallbackUrl,
-      title: (img.getAttribute("alt") || pageTitle || "imagem").trim().slice(0, 120),
-      width: natW || Math.round(rect.width),
-      height: natH || Math.round(rect.height)
-    });
-    if (images.length >= 24) break;
+      const upgraded = upgradePinterestUrl(fallbackUrl);
+      images.push({
+        url: upgraded || fallbackUrl,
+        fallback_url: upgraded ? fallbackUrl : "",
+        preview_url: fallbackUrl,
+        title: (img.getAttribute("alt") || pageTitle || "imagem").trim().slice(0, 120),
+        width: natW || Math.round(rect.width),
+        height: natH || Math.round(rect.height)
+      });
+      if (images.length >= 24) break;
+    }
   }
 
   return {
+    is_top_frame: isTopFrame,
     page_url: window.location.href,
     page_title: pageTitle,
     referer: window.location.href,

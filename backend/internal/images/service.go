@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/procutil"
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
@@ -138,6 +139,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 		convName := convertedFilenameForFormat(targetFmt)
 		convPath := filepath.Join(dir, convName)
 		cmd := exec.CommandContext(ctx, s.ffmpegBin, "-y", "-loglevel", "error", "-i", rawPath, convPath)
+		procutil.HideWindow(cmd)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {

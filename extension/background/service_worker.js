@@ -7,13 +7,16 @@ const SETTINGS_KEY = "siphon_settings";
 const inFlightInspects = new Map();
 const lastTabUrls = new Map();
 const DEFAULT_SETTINGS = {
+  language: "pt-BR",
   extensionEnabled: true,
+  routeExtensionToDesktop: true,
   disabledSites: [],
   overlayEnabled: true,
   overlayVideo: true,
   overlayAudio: true,
   overlayImages: true,
-  overlayFeaturedImages: false
+  overlayFeaturedImages: false,
+  updatedAt: 0
 };
 let cachedSettings = { ...DEFAULT_SETTINGS };
 
@@ -22,14 +25,19 @@ function normalizeSettings(raw) {
   const disabledSites = Array.isArray(src.disabledSites)
     ? Array.from(new Set(src.disabledSites.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean)))
     : [];
+  const rawLang = String(src.language || "pt-BR").toLowerCase();
+  const language = rawLang === "en" || rawLang.startsWith("en-") ? "en" : "pt-BR";
   return {
+    language,
     extensionEnabled: src.extensionEnabled !== false,
+    routeExtensionToDesktop: src.routeExtensionToDesktop !== false,
     disabledSites,
     overlayEnabled: src.overlayEnabled !== false,
     overlayVideo: src.overlayVideo !== false,
     overlayAudio: src.overlayAudio !== false,
     overlayImages: src.overlayImages !== false,
-    overlayFeaturedImages: Boolean(src.overlayFeaturedImages)
+    overlayFeaturedImages: Boolean(src.overlayFeaturedImages),
+    updatedAt: Number(src.updatedAt) || 0
   };
 }
 
@@ -49,15 +57,64 @@ async function loadSettings() {
   return cachedSettings;
 }
 
+async function pushSettingsToBackend(settings) {
+  try {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+    await fetch(`${API_BASE}/api/v1/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Siphon-Client": "extension" },
+      body: JSON.stringify(settings)
+    });
+  } catch {
+    // Offline backend is fine; chrome.storage keeps local settings.
+  }
+}
+
+async function pullSettingsFromBackend() {
+  try {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+    const res = await fetch(`${API_BASE}/api/v1/settings`, {
+      headers: { "X-Siphon-Client": "extension" }
+    });
+    if (!res.ok) return;
+    const remote = normalizeSettings(await res.json());
+    if (remote.updatedAt > (cachedSettings.updatedAt || 0)) {
+      const store = getSettingsStore();
+      await store.set({ [SETTINGS_KEY]: remote });
+      cachedSettings = remote;
+      updateActionBadge(remote);
+    }
+  } catch {
+    // Backend may not be running yet.
+  }
+}
+
+async function pingBackendHealth() {
+  try {
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+    await fetch(`${API_BASE}/api/v1/health`, {
+      headers: { "X-Siphon-Client": "extension" }
+    });
+  } catch {
+    // Ignore when desktop app/backend is closed.
+  }
+}
+
 async function saveSettings(patch) {
   const current = await loadSettings();
-  const next = normalizeSettings({ ...current, ...(patch || {}) });
+  const next = normalizeSettings({ ...current, ...(patch || {}), updatedAt: Date.now() });
   const store = getSettingsStore();
   await store.set({ [SETTINGS_KEY]: next });
   cachedSettings = next;
   updateActionBadge(next);
+  void pushSettingsToBackend(next);
   return next;
 }
+
+setInterval(() => {
+  void pingBackendHealth();
+  void pullSettingsFromBackend();
+}, 15000);
 
 function updateActionBadge(settings) {
   if (!chrome.action || !chrome.action.setBadgeText) return;
@@ -115,38 +172,90 @@ function stripQuery(rawUrl) {
   return idx >= 0 ? rawUrl.slice(0, idx) : rawUrl;
 }
 
-function classifyMedia(rawUrl, contentType) {
+const AUDIO_EXTENSIONS = [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"];
+const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov", ".m4v"];
+const MIN_RANGE_MEDIA_BYTES = 512 * 1024;
+const requestReferers = new Map();
+
+function rememberReferer(requestId, referer) {
+  if (!requestId || !referer) return;
+  if (requestReferers.size > 300) {
+    const firstKey = requestReferers.keys().next().value;
+    if (firstKey !== undefined) requestReferers.delete(firstKey);
+  }
+  requestReferers.set(requestId, referer);
+}
+
+function parseContentRangeTotal(header) {
+  if (!header) return 0;
+  const slash = String(header).lastIndexOf("/");
+  if (slash < 0) return 0;
+  const total = parseInt(String(header).slice(slash + 1).trim(), 10);
+  return Number.isFinite(total) && total > 0 ? total : 0;
+}
+
+function isNonMediaMime(mime) {
+  const m = (mime || "").toLowerCase();
+  return (
+    m.includes("text/html") ||
+    m.includes("application/xhtml") ||
+    m.includes("text/css") ||
+    m.includes("javascript") ||
+    m.includes("application/json") ||
+    m.startsWith("image/") ||
+    m.startsWith("font/")
+  );
+}
+
+function classifyMedia(rawUrl, contentType, contentRange = "", statusCode = 0) {
   if (!rawUrl || (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://"))) {
     return null;
   }
   const clean = stripQuery(rawUrl).toLowerCase();
+  const fullLower = rawUrl.toLowerCase();
   const mime = (contentType || "").toLowerCase();
 
   for (const ext of IGNORED_EXTENSIONS) {
-    if (clean.endsWith(ext)) {
+    if (clean.endsWith(ext) && !mime.includes("mpegurl") && !mime.includes("dash+xml") && !mime.startsWith("video/") && !mime.startsWith("audio/")) {
       return null;
     }
   }
   if (clean.includes("init.mp4") || clean.includes("/seg-") || clean.includes("segment_")) {
     return null;
   }
+  if (isNonMediaMime(mime)) {
+    return null;
+  }
 
-  if (clean.endsWith(".m3u8") || mime.includes("application/vnd.apple.mpegurl") || mime.includes("application/x-mpegurl")) {
+  if (
+    clean.endsWith(".m3u8") ||
+    fullLower.includes(".m3u8?") ||
+    mime.includes("application/vnd.apple.mpegurl") ||
+    mime.includes("application/x-mpegurl") ||
+    mime.includes("audio/mpegurl")
+  ) {
     return { source_type: "hls", mime_type: mime || "application/vnd.apple.mpegurl" };
   }
-  if (clean.endsWith(".mpd") || mime.includes("application/dash+xml")) {
+  if (clean.endsWith(".mpd") || fullLower.includes(".mpd?") || mime.includes("application/dash+xml")) {
     return { source_type: "dash", mime_type: mime || "application/dash+xml" };
   }
-  if (
-    clean.endsWith(".mp4") ||
-    clean.endsWith(".webm") ||
-    clean.endsWith(".mov") ||
-    clean.endsWith(".m4v") ||
-    clean.endsWith(".m4a") ||
-    mime.startsWith("video/") ||
-    mime.startsWith("audio/")
-  ) {
+  if (VIDEO_EXTENSIONS.some((ext) => clean.endsWith(ext)) || mime.startsWith("video/")) {
     return { source_type: "direct", mime_type: mime || "video/mp4" };
+  }
+  if (AUDIO_EXTENSIONS.some((ext) => clean.endsWith(ext)) || mime.startsWith("audio/")) {
+    return { source_type: "direct", mime_type: mime || "audio/mpeg" };
+  }
+  // Google Video / Blogger / signed streaming URLs without a file extension.
+  if (fullLower.includes("/videoplayback") && (fullLower.includes("mime=video") || fullLower.includes("mime=audio") || fullLower.includes("id="))) {
+    const isAudio = fullLower.includes("mime=audio");
+    return { source_type: "direct", mime_type: mime || (isAudio ? "audio/mp4" : "video/mp4") };
+  }
+  // Large 206 Partial Content streams (e.g. HTML5/MSE media served as application/octet-stream).
+  if (statusCode === 206 || contentRange) {
+    const total = parseContentRangeTotal(contentRange);
+    if (total >= MIN_RANGE_MEDIA_BYTES) {
+      return { source_type: "direct", mime_type: mime || "video/mp4" };
+    }
   }
   return null;
 }
@@ -173,17 +282,53 @@ function recordUrlOrCleaned(rawUrl) {
   return stripByteRange(rawUrl);
 }
 
+async function invalidateEmptyVideoCacheForTab(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const norm = normalizeCacheUrl(tab && tab.url ? tab.url : "");
+    if (!norm) return;
+    const stored = await chrome.storage.session.get(URL_CACHE_KEY);
+    const { map } = pruneUrlCacheMap(stored[URL_CACHE_KEY]);
+    const entry = map[norm];
+    if (entry && (!entry.data || !Array.isArray(entry.data.videos) || entry.data.videos.length === 0)) {
+      delete map[norm];
+      await chrome.storage.session.set({ [URL_CACHE_KEY]: map });
+    }
+  } catch {
+    // Best-effort cache invalidation.
+  }
+}
+
 async function recordCandidate(tabId, candidate) {
   if (typeof tabId !== "number" || tabId < 0) return;
   const cleanUrl = recordUrlOrCleaned(candidate.url);
   const key = storageKey(tabId);
   const current = await chrome.storage.session.get(key);
   const list = Array.isArray(current[key]) ? current[key] : [];
-  if (list.some((item) => item.url === cleanUrl)) {
+  const existingIdx = list.findIndex((item) => item.url === cleanUrl);
+  if (existingIdx >= 0) {
+    // Upgrade existing candidate if better headers/referer/source_type just arrived.
+    const prev = list[existingIdx];
+    const upgraded = {
+      ...prev,
+      referer: candidate.referer || prev.referer || "",
+      title: candidate.title || prev.title || "",
+      source_type: (candidate.source_type === "hls" || candidate.source_type === "dash") ? candidate.source_type : (prev.source_type || candidate.source_type),
+      mime_type: (candidate.mime_type && candidate.mime_type !== "application/octet-stream") ? candidate.mime_type : (prev.mime_type || candidate.mime_type)
+    };
+    const changed =
+      upgraded.referer !== prev.referer ||
+      upgraded.source_type !== prev.source_type ||
+      upgraded.mime_type !== prev.mime_type;
+    if (!changed) return;
+    list[existingIdx] = upgraded;
+    await chrome.storage.session.set({ [key]: list });
     return;
   }
   list.unshift({
     url: cleanUrl,
+    referer: candidate.referer || "",
+    title: candidate.title || "",
     source_type: candidate.source_type,
     mime_type: candidate.mime_type,
     captured_at: Date.now()
@@ -192,14 +337,48 @@ async function recordCandidate(tabId, candidate) {
     list.length = MAX_CANDIDATES_PER_TAB;
   }
   await chrome.storage.session.set({ [key]: list });
+  void invalidateEmptyVideoCacheForTab(tabId);
+  if (chrome.tabs && chrome.tabs.sendMessage) {
+    try {
+      chrome.tabs.sendMessage(tabId, { type: "CANDIDATE_CAPTURED", url: cleanUrl }, { frameId: 0 }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // Tab may not have listener ready yet.
+    }
+  }
+  try {
+    chrome.runtime.sendMessage({ type: "CANDIDATE_CAPTURED", tabId, url: cleanUrl }, () => {
+      void chrome.runtime.lastError;
+    });
+  } catch {
+    // Popup may not be open.
+  }
+}
+
+if (chrome.webRequest && chrome.webRequest.onBeforeSendHeaders) {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    (details) => {
+      if (!cachedSettings.extensionEnabled) return;
+      const refHeader = (details.requestHeaders || []).find(
+        (h) => h.name && h.name.toLowerCase() === "referer"
+      );
+      if (refHeader && refHeader.value) {
+        rememberReferer(details.requestId, refHeader.value);
+      }
+    },
+    { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] },
+    ["requestHeaders", "extraHeaders"]
+  );
 }
 
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (!cachedSettings.extensionEnabled) return;
-    const info = classifyMedia(details.url, "");
+    const info = classifyMedia(details.url, "", "", 0);
     if (info) {
-      void recordCandidate(details.tabId, { url: details.url, ...info });
+      const ref = details.documentUrl || details.initiator || "";
+      void recordCandidate(details.tabId, { url: details.url, referer: ref, ...info });
     }
   },
   { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] }
@@ -208,12 +387,21 @@ chrome.webRequest.onBeforeRequest.addListener(
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (!cachedSettings.extensionEnabled) return;
-    const header = (details.responseHeaders || []).find(
-      (h) => h.name && h.name.toLowerCase() === "content-type"
+    const hdrs = details.responseHeaders || [];
+    const ctHeader = hdrs.find((h) => h.name && h.name.toLowerCase() === "content-type");
+    const crHeader = hdrs.find((h) => h.name && h.name.toLowerCase() === "content-range");
+    const info = classifyMedia(
+      details.url,
+      ctHeader ? ctHeader.value : "",
+      crHeader ? crHeader.value : "",
+      details.statusCode || 0
     );
-    const info = classifyMedia(details.url, header ? header.value : "");
     if (info) {
-      void recordCandidate(details.tabId, { url: details.url, ...info });
+      const ref = requestReferers.get(details.requestId) || details.documentUrl || details.initiator || "";
+      requestReferers.delete(details.requestId);
+      void recordCandidate(details.tabId, { url: details.url, referer: ref, ...info });
+    } else if (details.requestId) {
+      requestReferers.delete(details.requestId);
     }
   },
   { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] },
@@ -382,6 +570,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "ADD_FRAME_CANDIDATE") {
+    const tabId = sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : message.tabId;
+    const rawUrl = String(message.url || "").trim();
+    if (typeof tabId === "number" && tabId >= 0 && (rawUrl.startsWith("http://") || rawUrl.startsWith("https://"))) {
+      const explicitType = message.source_type === "hls" || message.source_type === "dash" ? message.source_type : "";
+      const classified = classifyMedia(rawUrl, message.mime_type || "", "", 0);
+      const sourceType = explicitType || (classified && classified.source_type) || "direct";
+      const mimeType = String(message.mime_type || "") || (classified && classified.mime_type) || (sourceType === "hls" ? "application/vnd.apple.mpegurl" : "video/mp4");
+      void recordCandidate(tabId, {
+        url: rawUrl,
+        referer: String(message.referer || ""),
+        title: String(message.title || ""),
+        source_type: sourceType,
+        mime_type: mimeType
+      });
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (message.type === "GET_TAB_MEDIA") {
     const key = storageKey(message.tabId);
     chrome.storage.session.get(key).then((data) => {
@@ -419,7 +627,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "API_HEALTH") {
     // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
-    fetch(`${API_BASE}/api/v1/health`)
+    fetch(`${API_BASE}/api/v1/health`, {
+      headers: { "X-Siphon-Client": "extension" }
+    })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         sendResponse({ ok: res.ok, data });
@@ -493,6 +703,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     fetchThumbAsDataUrl(message.thumbPath)
       .then((dataUrl) => sendResponse({ ok: Boolean(dataUrl), dataUrl }))
       .catch(() => sendResponse({ ok: false, dataUrl: "" }));
+    return true;
+  }
+
+  if (message.type === "API_ENQUEUE_DESKTOP") {
+    const payload = {
+      ...(message.payload || {}),
+      source: "extension"
+    };
+    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+    fetch(`${API_BASE}/api/v1/queue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Siphon-Client": "extension" },
+      body: JSON.stringify(payload)
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        sendResponse({ ok: res.ok, data, error: res.ok ? "" : data.error || `HTTP ${res.status}` });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 

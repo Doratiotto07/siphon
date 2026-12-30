@@ -1,8 +1,24 @@
-# Siphon (Manifest V3 Extension + Go Backend)
+# Siphon (Windows Desktop App + Manifest V3 Extension + Go Backend)
 
 [Português](README.md) | [English](README.en.md)
 
-A **Manifest V3** extension (compatible with **Brave, Chrome, Edge, Opera, and Vivaldi**) paired with a local **Go** backend (`127.0.0.1:8787`) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
+A **Windows desktop app** built in **Go (Wails v2)** with a custom branded installer (`.exe` / `.zip` on the GitHub **Releases** sidebar) paired with a **Manifest V3** extension (compatible with **Brave, Chrome, Edge, Opera, and Vivaldi**) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
+
+## Windows Download (Releases)
+
+Download from the right-hand **Releases** sidebar at `https://github.com/Doratiotto07/siphon/releases`:
+
+- **Installer (`.exe`):** `Siphon-Setup-v1.2.0-windows-amd64.exe` — lets you choose the **install drive and folder**, create shortcuts, toggle **Start with Windows**, and auto-extract the browser extension.
+- **Portable (`.zip`):** `Siphon-v1.2.0-windows-amd64-portable.zip` — extract and run `Siphon.exe`.
+- **Extension (`.zip`):** `Siphon-Extension-v1.2.0.zip` — also exportable directly from inside the desktop app.
+
+> **Important:** the desktop app runs the local Go engine (`127.0.0.1:8787`) and syncs language (`PT-BR` / `EN`) and settings with your browser. **Without loading the extension in your browser, Siphon cannot capture media from websites.**
+
+To build the installer and release bundles locally on Windows:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1" -Version "1.2.0"
+```
 
 ## Features
 

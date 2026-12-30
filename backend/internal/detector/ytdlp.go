@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/procutil"
 )
 
 type ytdlpPayload struct {
@@ -63,6 +65,7 @@ func (s *Service) inspectWithYTDLP(ctx context.Context, targetURL, referer, user
 	args = append(args, "--", targetURL)
 
 	cmd := exec.CommandContext(ctx, s.ytdlpBin, args...)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

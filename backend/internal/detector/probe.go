@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/procutil"
 )
 
 type ProbeInfo struct {
@@ -48,6 +50,7 @@ func ProbeMedia(ctx context.Context, ffprobeBin, mediaURL, referer, userAgent st
 	args = append(args, mediaURL)
 
 	cmd := exec.CommandContext(ctx, ffprobeBin, args...)
+	procutil.HideWindow(cmd)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
@@ -105,6 +108,7 @@ func ExtractFrameThumb(ctx context.Context, ffmpegBin, mediaURL, referer, userAg
 		outPath,
 	)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	procutil.HideWindow(cmd)
 	return cmd.Run()
 }
 

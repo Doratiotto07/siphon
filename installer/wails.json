@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Siphon Setup",
+  "outputfilename": "Siphon-Setup",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "Doratiotto07",
+    "email": "noreply@github.com"
+  },
+  "info": {
+    "productName": "Siphon Setup",
+    "productVersion": "1.2.0",
+    "copyright": "MIT License",
+    "comments": "Siphon Desktop Installer for Windows"
+  }
+}

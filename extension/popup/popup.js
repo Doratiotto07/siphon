@@ -13,7 +13,13 @@ const els = {
   settingsView: document.getElementById("settings-view"),
   quickSiteHost: document.getElementById("quick-site-host"),
   siteOverlayToggle: document.getElementById("site-overlay-toggle"),
+  optLanguage: document.getElementById("opt-language"),
+  lblLanguage: document.getElementById("lbl-language"),
+  descLanguage: document.getElementById("desc-language"),
   optExtensionEnabled: document.getElementById("opt-extension-enabled"),
+  optRouteDesktop: document.getElementById("opt-route-desktop"),
+  lblRouteDesktop: document.getElementById("lbl-route-desktop"),
+  descRouteDesktop: document.getElementById("desc-route-desktop"),
   optSiteEnabled: document.getElementById("opt-site-enabled"),
   optSiteDesc: document.getElementById("opt-site-desc"),
   overlaySettingsGroup: document.getElementById("overlay-settings-group"),
@@ -38,7 +44,9 @@ const els = {
 };
 
 const DEFAULT_SETTINGS = {
+  language: "pt-BR",
   extensionEnabled: true,
+  routeExtensionToDesktop: true,
   disabledSites: [],
   overlayEnabled: true,
   overlayVideo: true,
@@ -46,6 +54,91 @@ const DEFAULT_SETTINGS = {
   overlayImages: true,
   overlayFeaturedImages: false
 };
+
+const I18N = {
+  "pt-BR": {
+    urlLabel: "Pagina ou link da midia",
+    loadBtn: "Carregar",
+    playlistToggle: "Detectar playlist inteira (baixa em .zip)",
+    active: "Ativo",
+    paused: "Pausado",
+    pausedTitle: "Extensao pausada",
+    pausedText: "Os botoes nos sites e a captura automatica estao desligados.",
+    reenable: "Ativar",
+    siteLabel: "Site atual:",
+    buttonsHere: "Botoes aqui",
+    settingsTitle: "Configuracoes",
+    back: "Voltar",
+    langLabel: "Idioma / Language",
+    langDesc: "Sincronizado com o aplicativo desktop",
+    emptyTitle: "Pronto para identificar midias",
+    loadingTitle: "Identificando midias na pagina...",
+    tabAll: "Todos",
+    tabVideos: "Videos",
+    tabAudio: "Audio",
+    tabPlaylists: "Playlists",
+    tabImages: "Imagens",
+    footnote: "As alteracoes sao aplicadas imediatamente e sincronizadas com o app."
+  },
+  en: {
+    urlLabel: "Page or media URL",
+    loadBtn: "Load",
+    playlistToggle: "Detect full playlist (downloads as .zip)",
+    active: "Active",
+    paused: "Paused",
+    pausedTitle: "Extension paused",
+    pausedText: "On-page buttons and auto-capture are turned off.",
+    reenable: "Enable",
+    siteLabel: "Current site:",
+    buttonsHere: "Buttons here",
+    settingsTitle: "Settings",
+    back: "Back",
+    langLabel: "Language / Idioma",
+    langDesc: "Synced with the desktop app",
+    emptyTitle: "Ready to detect media",
+    loadingTitle: "Detecting media on this page...",
+    tabAll: "All",
+    tabVideos: "Videos",
+    tabAudio: "Audio",
+    tabPlaylists: "Playlists",
+    tabImages: "Images",
+    footnote: "Changes apply immediately and sync with the desktop app."
+  }
+};
+
+function t(key) {
+  const lang = settings.language === "en" ? "en" : "pt-BR";
+  return (I18N[lang] && I18N[lang][key]) || I18N["pt-BR"][key] || key;
+}
+
+function applyPopupLanguage() {
+  const urlLbl = document.getElementById("url-label");
+  if (urlLbl) urlLbl.textContent = t("urlLabel");
+  els.loadBtn.textContent = t("loadBtn");
+  const plSpan = els.playlistToggle && els.playlistToggle.nextElementSibling;
+  if (plSpan) plSpan.textContent = t("playlistToggle");
+  const disTitle = els.disabledBanner && els.disabledBanner.querySelector(".disabled-title");
+  const disText = els.disabledBanner && els.disabledBanner.querySelector(".disabled-text");
+  if (disTitle) disTitle.textContent = t("pausedTitle");
+  if (disText) disText.textContent = t("pausedText");
+  els.reenableBtn.textContent = t("reenable");
+  const siteLbl = document.querySelector(".quick-site-label");
+  if (siteLbl) siteLbl.textContent = t("siteLabel");
+  const swText = document.querySelector(".switch-inline-text");
+  if (swText) swText.textContent = t("buttonsHere");
+  const settingsHeading = document.getElementById("settings-heading");
+  if (settingsHeading) settingsHeading.textContent = t("settingsTitle");
+  els.settingsBackBtn.textContent = t("back");
+  if (els.lblLanguage) els.lblLanguage.textContent = t("langLabel");
+  if (els.descLanguage) els.descLanguage.textContent = t("langDesc");
+  const emptyTitle = els.stateEmpty && els.stateEmpty.querySelector(".state-title");
+  if (emptyTitle) emptyTitle.textContent = t("emptyTitle");
+  const loadingTitle = els.stateLoading && els.stateLoading.querySelector(".state-title");
+  if (loadingTitle) loadingTitle.textContent = t("loadingTitle");
+  const foot = document.querySelector(".settings-footnote");
+  if (foot) foot.textContent = t("footnote");
+  document.documentElement.lang = settings.language === "en" ? "en" : "pt-BR";
+}
 
 let activeTabId = null;
 let activeTabUrl = "";
@@ -90,7 +183,9 @@ function renderSettingsUI() {
   els.powerToggleBtn.setAttribute("aria-pressed", String(extOn));
   els.powerToggleBtn.setAttribute("aria-label", extOn ? "Desativar extensao" : "Ativar extensao");
   els.powerToggleBtn.title = extOn ? "Desativar extensao" : "Ativar extensao";
-  els.powerToggleLabel.textContent = extOn ? "Ativo" : "Pausado";
+  els.powerToggleLabel.textContent = extOn ? t("active") : t("paused");
+  if (els.optLanguage) els.optLanguage.value = settings.language === "en" ? "en" : "pt-BR";
+  applyPopupLanguage();
 
   els.disabledBanner.hidden = extOn || settingsOpen;
 
@@ -103,6 +198,16 @@ function renderSettingsUI() {
   }
 
   els.optExtensionEnabled.checked = extOn;
+  if (els.optRouteDesktop) {
+    els.optRouteDesktop.checked = settings.routeExtensionToDesktop !== false;
+  }
+  if (els.lblRouteDesktop && els.descRouteDesktop) {
+    const isEn = settings.language === "en";
+    els.lblRouteDesktop.textContent = isEn ? "Accelerate in Desktop" : "Acelerar no Desktop";
+    els.descRouteDesktop.textContent = isEn
+      ? "Sends downloads to the Windows app queue"
+      : "Envia downloads para a fila do app Windows";
+  }
   els.optSiteEnabled.checked = siteOn;
   els.optSiteEnabled.disabled = !extOn || !activeTabHost;
   els.optSiteDesc.textContent = activeTabHost
@@ -284,11 +389,36 @@ async function collectTabContext(targetUrl) {
   let domData = { candidates: [], images: [], page_title: "", user_agent: navigator.userAgent };
   try {
     const results = await chrome.scripting.executeScript({
-      target: { tabId: activeTabId, allFrames: false },
+      target: { tabId: activeTabId, allFrames: true },
       files: ["content/scanner.js"]
     });
-    if (results && results[0] && results[0].result) {
-      domData = results[0].result;
+    if (Array.isArray(results)) {
+      const mergedCandidates = [];
+      const seenCand = new Set();
+      let mergedImages = [];
+      let topTitle = "";
+      for (const frameRes of results) {
+        const res = frameRes && frameRes.result;
+        if (!res) continue;
+        if (res.is_top_frame) {
+          if (res.page_title) topTitle = res.page_title;
+          if (Array.isArray(res.images) && res.images.length > 0) mergedImages = res.images;
+          if (res.user_agent) domData.user_agent = res.user_agent;
+        }
+        if (Array.isArray(res.candidates)) {
+          for (const c of res.candidates) {
+            if (!c || !c.url || seenCand.has(c.url)) continue;
+            seenCand.add(c.url);
+            mergedCandidates.push(c);
+          }
+        }
+      }
+      domData = {
+        candidates: mergedCandidates,
+        images: mergedImages,
+        page_title: topTitle,
+        user_agent: domData.user_agent
+      };
     }
   } catch {
     // Pages with restricted scripting still work via backend yt-dlp and webRequest sniffer.
@@ -364,11 +494,11 @@ function updateTabLabels() {
     const isActive = f === currentFilter;
     btn.classList.toggle("is-active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
-    if (f === "all") btn.textContent = `Todos (${lastVideos.length + lastImages.length})`;
-    if (f === "videos") btn.textContent = `Videos (${videoCount})`;
-    if (f === "audio") btn.textContent = `Audio (${audioCount})`;
-    if (f === "playlists") btn.textContent = `Playlists (${playlistsCount})`;
-    if (f === "images") btn.textContent = `Imagens (${lastImages.length})`;
+    if (f === "all") btn.textContent = `${t("tabAll")} (${lastVideos.length + lastImages.length})`;
+    if (f === "videos") btn.textContent = `${t("tabVideos")} (${videoCount})`;
+    if (f === "audio") btn.textContent = `${t("tabAudio")} (${audioCount})`;
+    if (f === "playlists") btn.textContent = `${t("tabPlaylists")} (${playlistsCount})`;
+    if (f === "images") btn.textContent = `${t("tabImages")} (${lastImages.length})`;
   }
 }
 
@@ -442,6 +572,29 @@ function createImageCard(image) {
     dlBtn.textContent = "Preparando...";
     statusNote.hidden = true;
     try {
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+      if (settings.routeExtensionToDesktop !== false) {
+        const queued = await chrome.runtime.sendMessage({
+          type: "API_ENQUEUE_DESKTOP",
+          payload: {
+            url: image.url,
+            pageUrl: activeTabUrl || image.url,
+            title: image.title || "",
+            kind: "image",
+            source: "extension"
+          }
+        });
+        if (queued && queued.ok) {
+          statusNote.hidden = false;
+          statusNote.textContent = settings.language === "en"
+            ? "Sent to Siphon Desktop accelerator."
+            : "Enviado para o acelerador do Siphon Desktop.";
+          dlBtn.textContent = settings.language === "en" ? "Send again" : "Enviar novamente";
+          return;
+        }
+      }
+
+      // Fallback to browser download flow if desktop routing is off or unavailable.
       // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/images/prepare`, {
         method: "POST",
@@ -679,6 +832,38 @@ function createVideoCard(video, opts = {}) {
     statsText.textContent = "";
 
     try {
+      if (settings.routeExtensionToDesktop !== false && (video.id || video.url || video.source_url || video.page_url || activeTabUrl)) {
+        const isAudioChoice = chosenQuality.startsWith("audio-") || isAudioMode;
+        const kind = video.is_playlist ? "playlist" : (isAudioChoice ? "audio" : "video");
+        const audioFormat = chosenQuality.startsWith("audio-") ? chosenQuality.slice(6) : "";
+        const queued = await chrome.runtime.sendMessage({
+          type: "API_ENQUEUE_DESKTOP",
+          payload: {
+            video_id: video.id || "",
+            url: video.url || video.source_url || video.page_url || activeTabUrl,
+            pageUrl: video.page_url || activeTabUrl || "",
+            title: video.title || "",
+            kind,
+            quality: chosenQuality.startsWith("audio-") ? "best" : chosenQuality,
+            audioFormat,
+            audioBitrate: bitrateSelect.value || "0",
+            source: "extension"
+          }
+        });
+        if (queued && queued.ok) {
+          fill.style.width = "100%";
+          stageText.textContent = settings.language === "en"
+            ? "Sent to Siphon Desktop"
+            : "Enviado ao Siphon Desktop";
+          statsText.textContent = queued.data && queued.data.targetDir ? queued.data.targetDir : "";
+          dlBtn.disabled = false;
+          audioBtn.disabled = false;
+          dlBtn.textContent = settings.language === "en" ? "Send again" : "Enviar novamente";
+          cancelBtn.hidden = true;
+          return;
+        }
+      }
+
       // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/downloads`, {
         method: "POST",
@@ -836,10 +1021,12 @@ async function runInspect(targetUrl, { force = false } = {}) {
         tabId: activeTabId,
         pageUrl: targetUrl
       });
-      if (cached && cached.ok && cached.data && ((cached.data.videos || []).length > 0 || (cached.images || []).length > 0)) {
+      // Only short-circuit from cache when real videos/audio were cached; never freeze an
+      // SPA page (like animefire.one) on an image-only catalog snapshot.
+      if (cached && cached.ok && cached.data && (cached.data.videos || []).length > 0) {
         lastVideos = cached.data.videos || [];
         lastImages = Array.isArray(cached.images) ? cached.images : [];
-        currentFilter = lastVideos.length > 0 ? "all" : (lastImages.length > 0 ? "images" : "all");
+        currentFilter = "all";
         renderMedia(cached.data.warning || "");
         return;
       }
@@ -851,8 +1038,8 @@ async function runInspect(targetUrl, { force = false } = {}) {
   const online = await checkBackend();
   if (!online) {
     setView("error", {
-      title: "Backend Go offline",
-      text: "Inicie o servidor local com .\\scripts\\start-backend.ps1 e tente novamente."
+      title: "Motor Siphon offline",
+      text: "Abra o aplicativo Siphon Desktop (ele inicia o motor automaticamente em segundo plano) e tente novamente."
     });
     return;
   }
@@ -935,9 +1122,19 @@ els.siteOverlayToggle.addEventListener("change", () => {
   void setSiteDisabled(!els.siteOverlayToggle.checked);
 });
 
+els.optLanguage.addEventListener("change", () => {
+  void updateSettings({ language: els.optLanguage.value === "en" ? "en" : "pt-BR" });
+});
+
 els.optExtensionEnabled.addEventListener("change", () => {
   void updateSettings({ extensionEnabled: els.optExtensionEnabled.checked });
 });
+
+if (els.optRouteDesktop) {
+  els.optRouteDesktop.addEventListener("change", () => {
+    void updateSettings({ routeExtensionToDesktop: els.optRouteDesktop.checked });
+  });
+}
 
 els.optSiteEnabled.addEventListener("change", () => {
   void setSiteDisabled(!els.optSiteEnabled.checked);
@@ -976,25 +1173,42 @@ void (async () => {
   if (!activeTabUrl.startsWith("http://") && !activeTabUrl.startsWith("https://")) {
     return;
   }
-  // 1. Always restore cached media instantaneously when reopening popup.
+  // 1. Only restore cached media instantaneously when real videos/audio were already found;
+  // if only images were cached (e.g. SPA home page), re-inspect live so newly opened videos show up.
   try {
     const cached = await chrome.runtime.sendMessage({
       type: "GET_CACHED_INSPECT",
       tabId: activeTabId,
       pageUrl: activeTabUrl
     });
-    if (cached && cached.ok && cached.data && ((cached.data.videos || []).length > 0 || (cached.images || []).length > 0)) {
+    if (cached && cached.ok && cached.data && (cached.data.videos || []).length > 0) {
       lastVideos = cached.data.videos || [];
       lastImages = Array.isArray(cached.images) ? cached.images : [];
-      currentFilter = lastVideos.length > 0 ? "all" : (lastImages.length > 0 ? "images" : "all");
+      currentFilter = "all";
       renderMedia(cached.data.warning || "");
       return;
     }
   } catch {
     // Proceed to auto-detect below.
   }
-  // 2. No cache yet: automatically detect videos, audio, playlists & images if extension & backend are active.
+  // 2. Automatically detect videos, audio, playlists & images if extension & backend are active.
   if (settings.extensionEnabled && online) {
-    void runInspect(activeTabUrl, { force: false });
+    void runInspect(activeTabUrl, { force: true });
   }
 })();
+
+if (chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (
+      msg &&
+      msg.type === "CANDIDATE_CAPTURED" &&
+      activeTabId !== null &&
+      msg.tabId === activeTabId &&
+      lastVideos.length === 0 &&
+      activeTabUrl &&
+      !els.loadBtn.disabled
+    ) {
+      void runInspect(activeTabUrl, { force: true });
+    }
+  });
+}

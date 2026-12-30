@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Siphon</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar" style="--wails-draggable: drag">
+    <div class="titlebar-left">
+      <svg class="titlebar-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/>
+        <path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/>
+      </svg>
+      <span class="titlebar-title">Siphon</span>
+      <span id="titlebar-version" class="titlebar-ver">v1.2.0</span>
+    </div>
+    <div class="titlebar-controls" style="--wails-draggable: no-drag">
+      <button id="win-min-btn" class="win-btn" type="button" aria-label="Minimize">
+        <svg width="11" height="11" viewBox="0 0 12 12"><rect x="1" y="5.5" width="10" height="1.2" fill="currentColor"/></svg>
+      </button>
+      <button id="win-max-btn" class="win-btn" type="button" aria-label="Maximize">
+        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.8" y="1.8" width="8.4" height="8.4" rx="1"/></svg>
+      </button>
+      <button id="win-close-btn" class="win-btn win-btn-close" type="button" aria-label="Close">
+        <svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-mark" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/>
+          <path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/>
+        </svg>
+        <div>
+          <div class="brand-name">Siphon</div>
+          <div id="app-version" class="brand-version">v1.2.0</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Principal">
+        <button class="nav-item is-active" data-view="overview" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <span data-i18n="navOverview">Visao geral</span>
+        </button>
+        <button class="nav-item" data-view="downloads" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <path d="M5 19h14"/>
+          </svg>
+          <span data-i18n="navDownloads">Downloads</span>
+          <span id="nav-dl-badge" class="nav-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="extension" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span data-i18n="navExtension">Extensao</span>
+        </button>
+        <button class="nav-item" data-view="settings" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+          <span data-i18n="navSettings">Configuracoes</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <label class="lang-switch" for="sidebar-lang">
+          <span data-i18n="langShort">Idioma</span>
+          <select id="sidebar-lang" class="select-compact">
+            <option value="pt-BR">PT-BR</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
+        <div class="status-chip">
+          <span id="sidebar-dot" class="dot"></span>
+          <span id="sidebar-status-text">Verificando...</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- OVERVIEW -->
+      <section id="view-overview" class="view">
+        <header class="view-head">
+          <div>
+            <h1 data-i18n="overviewTitle">Visao geral</h1>
+            <p class="subtitle" data-i18n="overviewSubtitle">Motor local em Go rodando em segundo plano para a extensao Siphon.</p>
+          </div>
+          <button id="refresh-status-btn" class="btn btn-secondary" type="button" data-i18n="refresh">Atualizar</button>
+        </header>
+
+        <div id="ext-warning-banner" class="alert-banner" hidden>
+          <div class="alert-copy">
+            <strong data-i18n="extRequiredTitle">Extensao necessaria</strong>
+            <span data-i18n="extRequiredBody">Sem a extensao instalada no navegador, o Siphon nao consegue capturar videos, audios ou imagens das paginas.</span>
+          </div>
+          <button id="go-ext-btn" class="btn btn-primary" type="button" data-i18n="installExtBtn">Instalar extensao</button>
+        </div>
+
+        <div class="grid-cards">
+          <article class="card">
+            <div class="card-label" data-i18n="cardBackend">Motor Go local</div>
+            <div class="card-value-row">
+              <span id="stat-backend" class="card-value">--</span>
+              <span id="pill-backend" class="pill">--</span>
+            </div>
+            <div id="stat-addr" class="card-meta">http://127.0.0.1:8787</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label" data-i18n="cardExtension">Extensao do navegador</div>
+            <div class="card-value-row">
+              <span id="stat-ext" class="card-value">--</span>
+              <span id="pill-ext" class="pill">--</span>
+            </div>
+            <div id="stat-ext-meta" class="card-meta">--</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label">yt-dlp</div>
+            <div class="card-value-row">
+              <span id="stat-ytdlp" class="card-value">--</span>
+              <span id="pill-ytdlp" class="pill">--</span>
+            </div>
+            <div class="card-meta" data-i18n="ytdlpMeta">Extrator de videos e playlists</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label">FFmpeg</div>
+            <div class="card-value-row">
+              <span id="stat-ffmpeg" class="card-value">--</span>
+              <span id="pill-ffmpeg" class="pill">--</span>
+            </div>
+            <div class="card-meta" data-i18n="ffmpegMeta">Audio MP3/WAV/FLAC + MP4 WhatsApp</div>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="quickStartupTitle">Iniciar com o Windows</h2>
+              <p class="panel-desc" data-i18n="quickStartupDesc">Inicia o motor Siphon automaticamente ao entrar no Windows.</p>
+            </div>
+            <label class="switch">
+              <input id="quick-autostart" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="quickExtTitle">Extensao ativa</h2>
+              <p class="panel-desc" data-i18n="quickExtDesc">Sincronizado com a extensao no navegador em tempo real.</p>
+            </div>
+            <label class="switch">
+              <input id="quick-ext-enabled" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+        </article>
+      </section>
+
+      <!-- DOWNLOADS -->
+      <section id="view-downloads" class="view" hidden>
+        <header class="view-head">
+          <div>
+            <h1 data-i18n="dlTitle">Downloads acelerados</h1>
+            <p class="subtitle" data-i18n="dlSubtitle">Cole qualquer link ou envie videos, audios e imagens direto da extensao.</p>
+          </div>
+          <div class="dl-head-stats">
+            <span id="dl-speed-badge" class="pill is-ok">0,0 MB/s</span>
+            <span id="dl-limit-badge" class="pill">--</span>
+          </div>
+        </header>
+
+        <article class="panel">
+          <form id="enqueue-form" class="enqueue-form">
+            <input id="enqueue-url" class="input" type="url" placeholder="https://..." required autocomplete="off">
+            <select id="enqueue-kind" class="select select-compact-w">
+              <option value="auto" data-i18n="kindAuto">Auto</option>
+              <option value="video" data-i18n="kindVideo">Video</option>
+              <option value="audio" data-i18n="kindAudio">Audio</option>
+              <option value="playlist" data-i18n="kindPlaylist">Playlist</option>
+              <option value="image" data-i18n="kindImage">Imagem</option>
+              <option value="file" data-i18n="kindFile">Arquivo</option>
+            </select>
+            <select id="enqueue-conns" class="select select-narrow" title="Conexoes">
+              <option value="0">Auto</option>
+              <option value="4">4x</option>
+              <option value="8">8x</option>
+              <option value="12">12x</option>
+              <option value="16">16x</option>
+            </select>
+            <button id="enqueue-btn" class="btn btn-primary" type="submit" data-i18n="addDownloadBtn">Baixar</button>
+          </form>
+          <div id="enqueue-error" class="inline-error" hidden></div>
+          <div class="dl-dest-bar">
+            <span class="dl-dest-label" data-i18n="savingTo">Salvando em:</span>
+            <code id="dl-dest-path" class="dl-dest-path">--</code>
+            <button id="dl-open-dest-btn" class="btn-link" type="button" data-i18n="openFolder">Abrir pasta</button>
+          </div>
+        </article>
+
+        <div class="dl-toolbar">
+          <div class="dl-filters" role="tablist">
+            <button class="filter-pill is-active" data-filter="all" type="button" data-i18n="filterAll">Todos</button>
+            <button class="filter-pill" data-filter="active" type="button" data-i18n="filterActive">Ativos</button>
+            <button class="filter-pill" data-filter="paused" type="button" data-i18n="filterPaused">Pausados</button>
+            <button class="filter-pill" data-filter="completed" type="button" data-i18n="filterDone">Concluidos</button>
+            <button class="filter-pill" data-filter="failed" type="button" data-i18n="filterFailed">Erros</button>
+          </div>
+          <div class="dl-bulk-actions">
+            <button id="pause-all-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="pauseAll">Pausar tudo</button>
+            <button id="resume-all-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="resumeAll">Retomar tudo</button>
+            <button id="clear-done-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="clearDone">Limpar concluidos</button>
+          </div>
+        </div>
+
+        <div id="downloads-list" class="downloads-list"></div>
+      </section>
+
+      <!-- EXTENSION -->
+      <section id="view-extension" class="view" hidden>
+        <header class="view-head">
+          <div>
+            <h1 data-i18n="extTitle">Instalar extensao no navegador</h1>
+            <p class="subtitle" data-i18n="extSubtitle">Baixe o pacote da extensao para o seu PC e carregue em qualquer navegador compativel com Manifest V3.</p>
+          </div>
+        </header>
+
+        <article class="panel">
+          <div class="export-row">
+            <div class="export-path-wrap">
+              <label class="field-label" for="ext-dir-input" data-i18n="extDirLabel">Pasta onde salvar e extrair</label>
+              <div class="input-group">
+                <input id="ext-dir-input" class="input" type="text" readonly>
+                <button id="choose-ext-dir-btn" class="btn btn-secondary" type="button" data-i18n="browse">Procurar...</button>
+              </div>
+            </div>
+            <button id="export-ext-btn" class="btn btn-primary btn-lg" type="button" data-i18n="downloadExtractBtn">Baixar e extrair extensao</button>
+          </div>
+          <div id="export-result" class="export-result" hidden>
+            <div id="export-result-text" class="export-result-text"></div>
+            <button id="open-ext-folder-btn" class="btn btn-secondary" type="button" data-i18n="openFolder">Abrir pasta</button>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2 class="panel-title" style="margin-bottom: 12px;" data-i18n="stepsTitle">Como instalar (passo a passo)</h2>
+          <ol class="steps-list">
+            <li><span class="step-num">1</span><span data-i18n="step1">Clique em "Baixar e extrair extensao" acima. O arquivo Siphon-Extension.zip sera salvo e extraido na pasta escolhida.</span></li>
+            <li><span class="step-num">2</span><span data-i18n="step2">Abra seu navegador (Chrome, Brave, Edge, Opera ou Vivaldi) e acesse a pagina de extensoes:</span></li>
+          </ol>
+          <div class="browser-links">
+            <code class="code-pill">chrome://extensions</code>
+            <code class="code-pill">brave://extensions</code>
+            <code class="code-pill">edge://extensions</code>
+            <code class="code-pill">opera://extensions</code>
+            <code class="code-pill">vivaldi://extensions</code>
+          </div>
+          <ol class="steps-list" start="3" style="margin-top: 10px;">
+            <li><span class="step-num">3</span><span data-i18n="step3">Ative o "Modo do desenvolvedor" (Developer mode) no canto superior direito.</span></li>
+            <li><span class="step-num">4</span><span data-i18n="step4">Clique em "Carregar sem compactacao" (Load unpacked) e selecione a pasta Siphon-Extension extraida (onde esta manifest.json).</span></li>
+          </ol>
+        </article>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="view-settings" class="view" hidden>
+        <header class="view-head">
+          <div>
+            <h1 data-i18n="settingsTitle">Configuracoes</h1>
+            <p class="subtitle" data-i18n="settingsSubtitle">Todas as opcoes abaixo sao sincronizadas automaticamente com a extensao no navegador.</p>
+          </div>
+        </header>
+
+        <article class="panel">
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optLangTitle">Idioma / Language</h2>
+              <p class="panel-desc" data-i18n="optLangDesc">Define o idioma do aplicativo desktop e da extensao.</p>
+            </div>
+            <select id="opt-lang" class="select">
+              <option value="pt-BR">Portugues (Brasil)</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optAutostartTitle">Iniciar com o Windows</h2>
+              <p class="panel-desc" data-i18n="optAutostartDesc">Adiciona ou remove o Siphon da inicializacao do usuario atual.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-autostart" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optStartMinTitle">Iniciar minimizado na bandeja</h2>
+              <p class="panel-desc" data-i18n="optStartMinDesc">Ao entrar no Windows, abre direto em segundo plano sem abrir janela.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-start-minimized" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optBgTitle">Rodar em segundo plano ao fechar</h2>
+              <p class="panel-desc" data-i18n="optBgDesc">Fechar o X mantem o acelerador e o motor ativo na bandeja do Windows.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-run-bg" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optNotifyTitle">Notificar ao concluir</h2>
+              <p class="panel-desc" data-i18n="optNotifyDesc">Mostra aviso discreto do Windows quando um download terminar.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-notify" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optExtTitle">Extensao ativa</h2>
+              <p class="panel-desc" data-i18n="optExtDesc">Ativa ou pausa os botoes nos sites e a captura automatica.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-ext-enabled" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optRouteDesktopTitle">Enviar downloads da extensao para o Desktop</h2>
+              <p class="panel-desc" data-i18n="optRouteDesktopDesc">Usa o acelerador multi-conexao e salva direto na pasta escolhida abaixo.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-route-desktop" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-section-head" data-i18n="accelSectionTitle">Downloads e acelerador</div>
+          <div class="field-block">
+            <label class="field-label" for="opt-download-dir" data-i18n="optDownloadDirLabel">Pasta e disco para salvar downloads</label>
+            <div class="input-group">
+              <input id="opt-download-dir" class="input" type="text" spellcheck="false">
+              <button id="choose-dl-dir-btn" class="btn btn-secondary" type="button" data-i18n="browse">Procurar...</button>
+              <button id="save-dl-dir-btn" class="btn btn-primary" type="button" data-i18n="save">Salvar</button>
+            </div>
+            <div id="settings-drives-row" class="drive-chips"></div>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optOrganizeTitle">Organizar em subpastas por tipo</h2>
+              <p class="panel-desc" data-i18n="optOrganizeDesc">Separa automaticamente em Videos, Audio, Images, Playlists e Files.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-organize" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optBandTitle">Limite de banda (MB/s)</h2>
+              <p id="opt-band-hint" class="panel-desc">0 = sem limite (usa toda a banda disponivel)</p>
+            </div>
+            <div class="band-controls">
+              <select id="opt-band-preset" class="select select-compact-w">
+                <option value="0" data-i18n="unlimited">Ilimitado</option>
+                <option value="1024">1 MB/s</option>
+                <option value="2048">2 MB/s</option>
+                <option value="5120">5 MB/s</option>
+                <option value="10240">10 MB/s</option>
+                <option value="25600">25 MB/s</option>
+                <option value="custom" data-i18n="custom">Custom</option>
+              </select>
+              <input id="opt-band-mb" class="input input-num" type="number" min="0" max="1000" step="0.5" placeholder="0">
+            </div>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optConnsTitle">Conexoes por download</h2>
+              <p class="panel-desc" data-i18n="optConnsDesc">Mais conexoes aceleram arquivos grandes e segmentos HLS/DASH (1 a 16).</p>
+            </div>
+            <select id="opt-conns" class="select select-narrow">
+              <option value="1">1x</option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+              <option value="6">6x</option>
+              <option value="8">8x</option>
+              <option value="12">12x</option>
+              <option value="16">16x</option>
+            </select>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optMaxConcTitle">Downloads simultaneos</h2>
+              <p class="panel-desc" data-i18n="optMaxConcDesc">Quantidade maxima de arquivos baixando ao mesmo tempo (1 a 6).</p>
+            </div>
+            <select id="opt-max-conc" class="select select-narrow">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+            </select>
+          </div>
+          <div class="field-block" style="border-bottom: none; padding-bottom: 2px;">
+            <div class="hw-head-row">
+              <div>
+                <h2 class="panel-title" data-i18n="optEncoderTitle">Aceleracao de video (GPU / CPU)</h2>
+                <p id="opt-encoder-hint" class="panel-desc" data-i18n="optEncoderDesc">Testa automaticamente NVIDIA, Intel e AMD; usa CPU caso nao haja GPU compativel.</p>
+              </div>
+              <div class="band-controls">
+                <select id="opt-encoder" class="select select-encoder">
+                  <option value="auto" data-i18n="encAuto">Auto (recomendado)</option>
+                  <option value="nvenc">NVIDIA (NVENC)</option>
+                  <option value="qsv">Intel (QuickSync)</option>
+                  <option value="amf">AMD (AMF)</option>
+                  <option value="cpu">CPU (Intel / AMD)</option>
+                </select>
+                <button id="reprobe-hw-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="reprobeBtn">Testar</button>
+              </div>
+            </div>
+            <div id="hw-chips-row" class="drive-chips"></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-section-head" data-i18n="overlaySectionTitle">Botoes nos sites</div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optOverlayTitle">Mostrar botoes flutuantes</h2>
+              <p class="panel-desc" data-i18n="optOverlayDesc">Exibe controles discretos diretamente nas paginas.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-overlay-enabled" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optVideoTitle">Videos</h2>
+              <p class="panel-desc" data-i18n="optVideoDesc">Players de video e botao redondo ao lado do sino no YouTube.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-overlay-video" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optAudioTitle">Audio</h2>
+              <p class="panel-desc" data-i18n="optAudioDesc">Players de audio com controles na pagina.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-overlay-audio" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optImagesTitle">Imagens (ao passar o mouse)</h2>
+              <p class="panel-desc" data-i18n="optImagesDesc">Mostra o botao apenas na imagem sob o cursor.</p>
+            </div>
+            <label class="switch">
+              <input id="opt-overlay-images" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <div class="panel-row">
+            <div>
+              <h2 class="panel-title" data-i18n="optFeaturedTitle">Fixar em imagem em destaque</h2>
+              <p class="panel-desc" data-i18n="optFeaturedDesc">Mantem o botao visivel apenas na foto principal (ex.: /pin/).</p>
+            </div>
+            <label class="switch">
+              <input id="opt-overlay-featured" class="switch-input" type="checkbox">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-section-head" data-i18n="disabledSitesTitle">Sites silenciados</div>
+          <form id="add-site-form" class="site-add-form">
+            <input id="new-site-input" class="input" type="text" placeholder="ex.: instagram.com" autocomplete="off">
+            <button class="btn btn-secondary" type="submit" data-i18n="addSiteBtn">Adicionar</button>
+          </form>
+          <div id="disabled-sites-list" class="sites-list"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
