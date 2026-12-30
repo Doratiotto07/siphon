@@ -97,7 +97,7 @@
           <span>Detectar playlist inteira (baixa em .zip)</span>
         </label>
         <p id="offline-hint" class="offline-hint" hidden>
-          Backend Go offline em <code>127.0.0.1:8787</code>. Inicie com <code>.\scripts\start-backend.ps1</code>.
+          Motor Siphon offline em <code>127.0.0.1:8787</code>. Abra o aplicativo <strong>Siphon Desktop</strong> (ele inicia o motor automaticamente em segundo plano).
         </p>
       </section>
 
@@ -144,6 +144,17 @@
       </div>
 
       <div class="settings-group">
+        <label class="setting-row" for="opt-language">
+          <span class="setting-copy">
+            <span id="lbl-language" class="setting-label">Idioma / Language</span>
+            <span id="desc-language" class="setting-desc">Sincronizado com o aplicativo desktop</span>
+          </span>
+          <select id="opt-language" class="setting-select">
+            <option value="pt-BR">Portugues (BR)</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+
         <label class="setting-row" for="opt-extension-enabled">
           <span class="setting-copy">
             <span class="setting-label">Extensao ativa</span>
@@ -151,6 +162,17 @@
           </span>
           <span class="switch">
             <input id="opt-extension-enabled" class="switch-input" type="checkbox" checked>
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="setting-row" for="opt-route-desktop">
+          <span class="setting-copy">
+            <span id="lbl-route-desktop" class="setting-label">Acelerar no Desktop</span>
+            <span id="desc-route-desktop" class="setting-desc">Envia downloads para a fila do app Windows</span>
+          </span>
+          <span class="switch">
+            <input id="opt-route-desktop" class="switch-input" type="checkbox" checked>
             <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
           </span>
         </label>

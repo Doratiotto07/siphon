@@ -19,6 +19,7 @@ import (
 
 type Candidate struct {
 	URL          string  `json:"url"`
+	Referer      string  `json:"referer,omitempty"`
 	MimeType     string  `json:"mime_type,omitempty"`
 	SourceType   string  `json:"source_type,omitempty"`
 	Title        string  `json:"title,omitempty"`
@@ -245,12 +246,13 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 			continue
 		}
 
+		candReferer := firstNonEmpty(security.SanitizeHeaderValue(c.Referer), referer)
 		meta := DecodeStreamMeta(cleanURL, c.MimeType)
 		item := VideoItem{
 			Title:       firstNonEmpty(c.Title, req.PageTitle, titleFromURL(cleanURL)),
 			PageURL:     resp.PageURL,
 			MediaURL:    cleanURL,
-			Referer:     referer,
+			Referer:     candReferer,
 			UserAgent:   userAgent,
 			DurationSec: c.DurationSec,
 			Width:       c.Width,
@@ -266,7 +268,7 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 		hasVideo := meta.HasVideo
 		hasAudio := meta.HasAudio
 		probeCtx, pCancel := context.WithTimeout(ctx, 8*time.Second)
-		if info, err := ProbeMedia(probeCtx, s.ffprobeBin, cleanURL, referer, userAgent); err == nil {
+		if info, err := ProbeMedia(probeCtx, s.ffprobeBin, cleanURL, candReferer, userAgent); err == nil {
 			if info.Width > item.Width {
 				item.Width = info.Width
 			}
@@ -289,7 +291,7 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 		// For HLS/DASH without exact dimensions, also try yt-dlp on the manifest URL.
 		if (item.SourceType == "hls" || item.SourceType == "dash") && item.Height == 0 {
 			mCtx, mCancel := context.WithTimeout(ctx, 10*time.Second)
-			if mItems, err := s.inspectWithYTDLP(mCtx, cleanURL, referer, userAgent, false); err == nil && len(mItems) > 0 {
+			if mItems, err := s.inspectWithYTDLP(mCtx, cleanURL, candReferer, userAgent, false); err == nil && len(mItems) > 0 {
 				m := mItems[0]
 				if m.Height > item.Height {
 					item.Height = m.Height
@@ -400,7 +402,7 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 				item.ID = newID()
 				thumbPath := filepath.Join(s.thumbDir, item.ID+".jpg")
 				tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
-				if err := ExtractFrameThumb(tCtx, s.ffmpegBin, item.MediaURL, referer, userAgent, thumbPath); err == nil {
+				if err := ExtractFrameThumb(tCtx, s.ffmpegBin, item.MediaURL, item.Referer, userAgent, thumbPath); err == nil {
 					item.LocalThumbPath = thumbPath
 				}
 				tCancel()
@@ -410,13 +412,26 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 	}
 
 	if len(resp.Videos) == 0 && ytErr != nil {
-		resp.Warning = compactErr(ytErr.Error())
+		resp.Warning = friendlyInspectWarning(ytErr.Error())
 	}
 	return resp, nil
 }
 
+func friendlyInspectWarning(rawErr string) string {
+	msg := compactErr(rawErr)
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "unsupported url") ||
+		strings.Contains(low, "unable to extract") ||
+		strings.Contains(low, "please report this issue") ||
+		strings.Contains(low, "confirm you are on the latest version") {
+		return "Este player embutido precisa ser iniciado no navegador. De Play no video e aguarde 1-2 segundos (ou clique em recarregar) para o Siphon capturar o stream real automaticamente."
+	}
+	return msg
+}
+
 func FilterCandidates(candidates []Candidate) []Candidate {
-	var out []Candidate
+	var manifests []Candidate
+	var directs []Candidate
 	seen := make(map[string]struct{})
 	for _, c := range candidates {
 		raw := StripByteRangeParams(strings.TrimSpace(c.URL))
@@ -426,7 +441,8 @@ func FilterCandidates(candidates []Candidate) []Candidate {
 		if _, dup := seen[raw]; dup {
 			continue
 		}
-		if isIgnoredMediaSegment(raw) {
+		isExplicitManifest := c.SourceType == "hls" || c.SourceType == "dash"
+		if !isExplicitManifest && isIgnoredMediaSegment(raw) {
 			continue
 		}
 		if !c.DRMProtected && !looksLikeVideoCandidate(raw, c.MimeType, c.SourceType) {
@@ -434,10 +450,15 @@ func FilterCandidates(candidates []Candidate) []Candidate {
 		}
 		seen[raw] = struct{}{}
 		c.URL = raw
-		out = append(out, c)
+		st := normalizeSourceType(c.SourceType, raw, c.MimeType)
+		if st == "hls" || st == "dash" {
+			manifests = append(manifests, c)
+		} else {
+			directs = append(directs, c)
+		}
 	}
-	// Prefer master HLS/DASH playlists over plain direct fragments if URLs share base.
-	return out
+	// Prefer master HLS/DASH playlists over plain direct fragments.
+	return append(manifests, directs...)
 }
 
 // StripByteRangeParams removes Instagram/Facebook DASH byte-range parameters
@@ -479,9 +500,19 @@ func DecodeStreamMeta(rawURL, mimeType string) StreamMeta {
 	if err != nil {
 		return meta
 	}
-	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m4a") {
+	lowerPath := strings.ToLower(parsed.Path)
+	for _, ext := range []string{".m4a", ".mp3", ".wav", ".flac", ".ogg", ".opus", ".aac"} {
+		if strings.HasSuffix(lowerPath, ext) {
+			meta.HasAudio = true
+			meta.HasVideo = false
+			break
+		}
+	}
+	if strings.Contains(strings.ToLower(parsed.RawQuery), "mime=audio") {
 		meta.HasAudio = true
 		meta.HasVideo = false
+	} else if strings.Contains(strings.ToLower(parsed.RawQuery), "mime=video") {
+		meta.HasVideo = true
 	}
 
 	efgRaw := parsed.Query().Get("efg")
@@ -542,24 +573,39 @@ func looksLikeVideoCandidate(rawURL, mimeType, sourceType string) bool {
 	if sourceType == "hls" || sourceType == "dash" || sourceType == "direct" {
 		return true
 	}
+	lowerFull := strings.ToLower(rawURL)
 	lowerURL := strings.ToLower(stripQuery(rawURL))
 	lowerMime := strings.ToLower(mimeType)
-	if strings.HasSuffix(lowerURL, ".m3u8") || strings.HasSuffix(lowerURL, ".mpd") || strings.HasSuffix(lowerURL, ".mp4") || strings.HasSuffix(lowerURL, ".webm") || strings.HasSuffix(lowerURL, ".mov") || strings.HasSuffix(lowerURL, ".m4v") {
+	for _, ext := range []string{".m3u8", ".mpd", ".mp4", ".webm", ".mov", ".m4v", ".m4a", ".mp3", ".wav", ".flac", ".ogg", ".opus", ".aac"} {
+		if strings.HasSuffix(lowerURL, ext) {
+			return true
+		}
+	}
+	if strings.Contains(lowerFull, ".m3u8?") || strings.Contains(lowerFull, ".mpd?") {
 		return true
 	}
-	if strings.Contains(lowerMime, "application/vnd.apple.mpegurl") || strings.Contains(lowerMime, "application/x-mpegurl") || strings.Contains(lowerMime, "application/dash+xml") || strings.HasPrefix(lowerMime, "video/") {
+	if strings.Contains(lowerFull, "/videoplayback") && (strings.Contains(lowerFull, "mime=video") || strings.Contains(lowerFull, "mime=audio") || strings.Contains(lowerFull, "id=")) {
+		return true
+	}
+	if strings.Contains(lowerMime, "application/vnd.apple.mpegurl") ||
+		strings.Contains(lowerMime, "application/x-mpegurl") ||
+		strings.Contains(lowerMime, "audio/mpegurl") ||
+		strings.Contains(lowerMime, "application/dash+xml") ||
+		strings.HasPrefix(lowerMime, "video/") ||
+		strings.HasPrefix(lowerMime, "audio/") {
 		return true
 	}
 	return false
 }
 
 func normalizeSourceType(hint, rawURL, mimeType string) string {
+	lowerFull := strings.ToLower(rawURL)
 	lowerURL := strings.ToLower(stripQuery(rawURL))
 	lowerMime := strings.ToLower(mimeType)
-	if hint == "hls" || strings.HasSuffix(lowerURL, ".m3u8") || strings.Contains(lowerMime, "mpegurl") {
+	if hint == "hls" || strings.HasSuffix(lowerURL, ".m3u8") || strings.Contains(lowerFull, ".m3u8?") || strings.Contains(lowerMime, "mpegurl") {
 		return "hls"
 	}
-	if hint == "dash" || strings.HasSuffix(lowerURL, ".mpd") || strings.Contains(lowerMime, "dash+xml") {
+	if hint == "dash" || strings.HasSuffix(lowerURL, ".mpd") || strings.Contains(lowerFull, ".mpd?") || strings.Contains(lowerMime, "dash+xml") {
 		return "dash"
 	}
 	return "direct"
@@ -567,11 +613,10 @@ func normalizeSourceType(hint, rawURL, mimeType string) string {
 
 func extFromURL(rawURL string) string {
 	lower := strings.ToLower(stripQuery(rawURL))
-	if strings.HasSuffix(lower, ".webm") {
-		return "webm"
-	}
-	if strings.HasSuffix(lower, ".mov") {
-		return "mov"
+	for _, ext := range []string{".webm", ".mov", ".mp3", ".wav", ".flac", ".ogg", ".opus", ".aac", ".m4a"} {
+		if strings.HasSuffix(lower, ext) {
+			return strings.TrimPrefix(ext, ".")
+		}
 	}
 	return "mp4"
 }

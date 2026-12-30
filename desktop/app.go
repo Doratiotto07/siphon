@@ -1,0 +1,426 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/pkg/engine"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+const appVersion = "1.2.0"
+
+type DriveInfo struct {
+	Root    string  `json:"root"`
+	Label   string  `json:"label"`
+	FreeGB  float64 `json:"freeGB"`
+	TotalGB float64 `json:"totalGB"`
+}
+
+type AppStatus struct {
+	Version             string `json:"version"`
+	BackendRunning      bool   `json:"backendRunning"`
+	BackendAddr         string `json:"backendAddr"`
+	BackendError        string `json:"backendError,omitempty"`
+	YTDLPInstalled      bool   `json:"ytdlpInstalled"`
+	YTDLPVersion        string `json:"ytdlpVersion"`
+	FFmpegInstalled     bool   `json:"ffmpegInstalled"`
+	FFmpegVersion       string `json:"ffmpegVersion"`
+	ExtensionConnected  bool   `json:"extensionConnected"`
+	LastExtensionSeenMs int64  `json:"lastExtensionSeenMs"`
+	StartWithWindows    bool   `json:"startWithWindows"`
+	DefaultExtDir       string `json:"defaultExtDir"`
+}
+
+type ExportResult struct {
+	ZipPath     string `json:"zipPath"`
+	ExtractPath string `json:"extractPath"`
+}
+
+type App struct {
+	ctx       context.Context
+	extZip    []byte
+	eng       *engine.Engine
+	tray      *systemTray
+	forceQuit atomic.Bool
+}
+
+func NewApp(extZip []byte) *App {
+	return &App{
+		extZip: extZip,
+		eng:    engine.New(),
+	}
+}
+
+func getOSArgs() []string {
+	return os.Args[1:]
+}
+
+func (a *App) shouldStartMinimized() bool {
+	return a.eng.GetSettings().StartMinimized
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+
+	// Reconcile registry autostart status into settings store.
+	if enabled, err := getStartWithWindows(); err == nil {
+		cur := a.eng.GetSettings()
+		if cur.StartWithWindows != enabled {
+			cur.StartWithWindows = enabled
+			_, _ = a.eng.SaveSettings(cur)
+		}
+	}
+
+	a.eng.SetQueueCallbacks(
+		func(snap engine.QueueSnapshot) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "queue:updated", snap)
+			}
+			if a.tray != nil {
+				a.tray.updateStatus(snap.ActiveCount, snap.TotalSpeedBytesPer)
+			}
+		},
+		func(item engine.QueueItem) {
+			st := a.eng.GetSettings()
+			if st.NotifyOnComplete && a.tray != nil {
+				title := "Siphon - Download concluido"
+				if st.Language == "en" {
+					title = "Siphon - Download completed"
+				}
+				name := item.Filename
+				if name == "" {
+					name = item.Title
+				}
+				a.tray.showBalloon(title, name)
+			}
+		},
+	)
+
+	if err := a.eng.Start(func(next engine.Settings) {
+		if err := setStartWithWindows(next.StartWithWindows, next.StartMinimized); err != nil {
+			log.Printf("autostart sync warning: %v", err)
+		}
+		if a.tray != nil {
+			a.tray.updateSettings(next.Language, next.StartWithWindows)
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "settings:updated", next)
+		}
+	}); err != nil {
+		log.Printf("embedded backend start warning: %v", err)
+	}
+
+	cur := a.eng.GetSettings()
+	a.tray = startSystemTray(trayCallbacks{
+		lang:      cur.Language,
+		autostart: cur.StartWithWindows,
+		onShow:    a.ShowWindow,
+		onPauseAll: func() {
+			a.eng.PauseAll()
+		},
+		onResumeAll: func() {
+			a.eng.ResumeAll()
+		},
+		onToggleAutostart: func() {
+			c := a.eng.GetSettings()
+			c.StartWithWindows = !c.StartWithWindows
+			c.UpdatedAt = time.Now().UnixMilli()
+			if saved, err := a.SaveSettings(c); err == nil && a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "settings:updated", saved)
+			}
+		},
+		onQuit: a.QuitApp,
+	})
+}
+
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.forceQuit.Load() {
+		return false
+	}
+	if a.eng.GetSettings().RunInBackground && a.tray != nil {
+		runtime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
+func (a *App) shutdown(_ context.Context) {
+	if a.tray != nil {
+		a.tray.stop()
+		a.tray = nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = a.eng.Shutdown(ctx)
+}
+
+func (a *App) ShowWindow() {
+	if a.ctx != nil {
+		runtime.WindowShow(a.ctx)
+		runtime.WindowUnminimise(a.ctx)
+	}
+}
+
+func (a *App) QuitApp() {
+	a.forceQuit.Store(true)
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+func (a *App) GetStatus() AppStatus {
+	up, errMsg := a.eng.Status()
+	ytVer := probeVersion(a.eng.YTDLPBin(), "--version")
+	ffVer := probeVersion(a.eng.FFmpegBin(), "-version")
+	autostart, _ := getStartWithWindows()
+
+	return AppStatus{
+		Version:             appVersion,
+		BackendRunning:      up,
+		BackendAddr:         "http://" + a.eng.Addr(),
+		BackendError:        errMsg,
+		YTDLPInstalled:      ytVer != "",
+		YTDLPVersion:        ytVer,
+		FFmpegInstalled:     ffVer != "",
+		FFmpegVersion:       ffVer,
+		ExtensionConnected:  a.eng.ExtensionConnected(),
+		LastExtensionSeenMs: a.eng.LastExtensionSeenUnix(),
+		StartWithWindows:    autostart,
+		DefaultExtDir:       defaultExtensionDir(),
+	}
+}
+
+func (a *App) GetSettings() engine.Settings {
+	return a.eng.GetSettings()
+}
+
+func (a *App) SaveSettings(next engine.Settings) (engine.Settings, error) {
+	next.UpdatedAt = time.Now().UnixMilli()
+	if err := setStartWithWindows(next.StartWithWindows, next.StartMinimized); err != nil {
+		return engine.Settings{}, fmt.Errorf("autostart error: %w", err)
+	}
+	saved, err := a.eng.SaveSettings(next)
+	if err == nil && a.tray != nil {
+		a.tray.updateSettings(saved.Language, saved.StartWithWindows)
+	}
+	return saved, err
+}
+
+func (a *App) ListDrives() []DriveInfo {
+	return listWindowsDrives()
+}
+
+func (a *App) DetectHardware(force bool) engine.HardwareCapabilities {
+	return a.eng.DetectHardware(force)
+}
+
+func (a *App) GetQueueSnapshot() engine.QueueSnapshot {
+	return a.eng.QueueSnapshot()
+}
+
+func (a *App) EnqueueDownload(req engine.QueueRequest) (engine.QueueItem, error) {
+	if req.Source == "" {
+		req.Source = "desktop"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return a.eng.Enqueue(ctx, req)
+}
+
+func (a *App) PauseDownload(id string) error  { return a.eng.PauseDownload(id) }
+func (a *App) ResumeDownload(id string) error { return a.eng.ResumeDownload(id) }
+func (a *App) RetryDownload(id string) error  { return a.eng.RetryDownload(id) }
+func (a *App) RemoveDownload(id string, deleteFile bool) error {
+	return a.eng.RemoveDownload(id, deleteFile)
+}
+func (a *App) PauseAllDownloads()           { a.eng.PauseAll() }
+func (a *App) ResumeAllDownloads()          { a.eng.ResumeAll() }
+func (a *App) ClearCompletedDownloads() int { return a.eng.ClearCompleted() }
+
+func (a *App) ChooseDownloadFolder(current string) (string, error) {
+	if a.ctx == nil {
+		return a.eng.GetSettings().DownloadDir, nil
+	}
+	start := strings.TrimSpace(current)
+	if start == "" {
+		start = a.eng.GetSettings().DownloadDir
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Siphon - Pasta de downloads",
+		DefaultDirectory: start,
+	})
+}
+
+func (a *App) ExportAndExtractExtension(customDir string) (ExportResult, error) {
+	if len(a.extZip) == 0 {
+		return ExportResult{}, errors.New("pacote da extensao nao encontrado no aplicativo")
+	}
+
+	targetDir := strings.TrimSpace(customDir)
+	if targetDir == "" {
+		targetDir = defaultExtensionDir()
+	}
+	targetDir = filepath.Clean(targetDir)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return ExportResult{}, err
+	}
+
+	zipPath := filepath.Join(filepath.Dir(targetDir), "Siphon-Extension.zip")
+	if err := os.WriteFile(zipPath, a.extZip, 0o644); err != nil {
+		return ExportResult{}, err
+	}
+
+	if err := unzipSecure(a.extZip, targetDir); err != nil {
+		return ExportResult{}, err
+	}
+
+	return ExportResult{
+		ZipPath:     zipPath,
+		ExtractPath: targetDir,
+	}, nil
+}
+
+func (a *App) ChooseExtensionFolder() (string, error) {
+	if a.ctx == nil {
+		return defaultExtensionDir(), nil
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Siphon - Pasta para extrair a extensao",
+		DefaultDirectory: filepath.Dir(defaultExtensionDir()),
+	})
+}
+
+func (a *App) OpenFolder(path string) error {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" {
+		clean = a.eng.GetSettings().DownloadDir
+	}
+	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+		clean = filepath.Dir(clean)
+	}
+	return openPathInExplorer(clean)
+}
+
+func (a *App) OpenFileInOS(path string) error {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" {
+		return errors.New("empty path")
+	}
+	return openFileInOS(clean)
+}
+
+func (a *App) OpenURL(rawURL string) error {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return errors.New("only http/https URLs allowed")
+	}
+	if a.ctx != nil {
+		runtime.BrowserOpenURL(a.ctx, u)
+		return nil
+	}
+	return nil
+}
+
+func defaultExtensionDir() string {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		return filepath.Join(home, "Downloads", "Siphon-Extension")
+	}
+	return filepath.Join(os.TempDir(), "Siphon-Extension")
+}
+
+func unzipSecure(data []byte, destDir string) error {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+
+	for _, f := range zr.File {
+		rel := filepath.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
+		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			return fmt.Errorf("invalid archive entry: %s", f.Name)
+		}
+		outPath := filepath.Join(destDir, rel)
+		if !strings.HasPrefix(filepath.Clean(outPath)+string(os.PathSeparator), cleanDest) && filepath.Clean(outPath) != filepath.Clean(destDir) {
+			return fmt.Errorf("archive path escape blocked: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(outPath, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		dst, err := os.Create(outPath)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(dst, io.LimitReader(rc, 25<<20))
+		_ = rc.Close()
+		closeErr := dst.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+var (
+	probeCacheMu sync.Mutex
+	probeCache   = make(map[string]struct {
+		val   string
+		until time.Time
+	})
+)
+
+func probeVersion(bin, flag string) string {
+	key := bin + "|" + flag
+	probeCacheMu.Lock()
+	if c, ok := probeCache[key]; ok && time.Now().Before(c.until) {
+		probeCacheMu.Unlock()
+		return c.val
+	}
+	probeCacheMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, flag)
+	configureHiddenCmd(cmd)
+	out, err := cmd.Output()
+	val := ""
+	if err == nil {
+		line := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
+		val = strings.TrimSpace(line)
+	}
+	probeCacheMu.Lock()
+	probeCache[key] = struct {
+		val   string
+		until time.Time
+	}{val: val, until: time.Now().Add(5 * time.Minute)}
+	probeCacheMu.Unlock()
+	return val
+}

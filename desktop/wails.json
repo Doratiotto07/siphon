@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Siphon",
+  "outputfilename": "Siphon",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "Doratiotto07",
+    "email": "noreply@github.com"
+  },
+  "info": {
+    "productName": "Siphon",
+    "productVersion": "1.2.0",
+    "copyright": "MIT License",
+    "comments": "Siphon Desktop - Media Downloader & Local Go Engine"
+  }
+}

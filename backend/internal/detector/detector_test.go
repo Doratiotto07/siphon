@@ -1,6 +1,9 @@
 package detector
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseYTDLPJSONSelectsBestResolutionAndThumb(t *testing.T) {
 	raw := []byte(`{
@@ -144,5 +147,29 @@ func TestStripByteRangeParamsAndDecodeStreamMeta(t *testing.T) {
 	am := DecodeStreamMeta("https://scontent.cdninstagram.com/v/a.mp4?efg="+audioEFG, "video/mp4")
 	if am.HasVideo || !am.HasAudio || am.AssetID != "123456789" {
 		t.Fatalf("unexpected audio meta: %+v", am)
+	}
+}
+
+func TestFilterCandidatesUniversalAudioVideoplaybackAndHLS(t *testing.T) {
+	in := []Candidate{
+		{URL: "https://cdn.example.com/track.mp3"},
+		{URL: "https://rr3---sn.googlevideo.com/videoplayback?id=abc&mime=video%2Fmp4"},
+		{URL: "https://cdn.example.com/stream/abc123.jpg", SourceType: "hls"},
+		{URL: "https://cdn.example.com/thumb.jpg", MimeType: "image/jpeg"},
+	}
+	got := FilterCandidates(in)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 media candidates (HLS, mp3, videoplayback), got %d: %+v", len(got), got)
+	}
+	if got[0].SourceType != "hls" {
+		t.Fatalf("expected HLS manifest prioritized first, got %+v", got[0])
+	}
+	audioMeta := DecodeStreamMeta("https://cdn.example.com/track.mp3", "")
+	if audioMeta.HasVideo || !audioMeta.HasAudio {
+		t.Fatalf("expected audio-only meta for mp3, got %+v", audioMeta)
+	}
+	w := friendlyInspectWarning("yt-dlp failed: ERROR: [blogger.com] abc: Unable to extract JSON data; please report this issue on https://github.com/yt-dlp/yt-dlp/issues")
+	if strings.Contains(w, "github.com/yt-dlp") {
+		t.Fatalf("expected raw yt-dlp tracker message sanitized, got %q", w)
 	}
 }

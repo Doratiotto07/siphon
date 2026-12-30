@@ -2,6 +2,115 @@
   if (window.__videoGrabOverlayLoaded) return;
   window.__videoGrabOverlayLoaded = true;
 
+  function querySelectorAllDeep(root, selector) {
+    const out = [];
+    const visited = new Set();
+    function walk(node) {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      if (node.querySelectorAll) {
+        for (const el of node.querySelectorAll(selector)) {
+          out.push(el);
+        }
+        for (const el of node.querySelectorAll("*")) {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      }
+    }
+    walk(root);
+    return out;
+  }
+
+  // Drain any early streams buffered by media_hook.js before overlay.js loaded (zero race condition).
+  const seenHookUrls = new Set();
+  function drainHookBuffer() {
+    try {
+      const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
+      if (!rawBuf) return;
+      const parsed = JSON.parse(rawBuf);
+      if (!Array.isArray(parsed)) return;
+      for (const d of parsed) {
+        if (!d || !d.url) continue;
+        const key = `${d.url}|${d.source_type || ""}`;
+        if (seenHookUrls.has(key)) continue;
+        seenHookUrls.add(key);
+        chrome.runtime.sendMessage({
+          type: "ADD_FRAME_CANDIDATE",
+          url: String(d.url),
+          source_type: String(d.source_type || "direct"),
+          mime_type: String(d.mime_type || ""),
+          referer: String(d.referer || window.location.href),
+          title: String(d.title || document.title || "")
+        });
+      }
+    } catch {
+      // Ignore if dataset unavailable or extension reloaded.
+    }
+  }
+  drainHookBuffer();
+  setInterval(drainHookBuffer, 2500);
+
+  // Forward passive media detections from media_hook.js (MAIN world) to the service worker.
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    if (window.location.origin && window.location.origin !== "null" && event.origin !== window.location.origin) return;
+    const d = event.data;
+    if (!d || d.__siphon_media_hook__ !== true || !d.url) return;
+    try {
+      chrome.runtime.sendMessage({
+        type: "ADD_FRAME_CANDIDATE",
+        url: String(d.url),
+        source_type: String(d.source_type || "direct"),
+        mime_type: String(d.mime_type || ""),
+        referer: String(d.referer || window.location.href),
+        title: String(d.title || document.title || "")
+      });
+    } catch {
+      // Ignore if extension reloaded.
+    }
+  });
+
+  // Inside cross-origin/nested iframes, never render a duplicate floating button on top of
+  // the outer page's button. Instead, sniff real <video>/<source> URLs and report them to the
+  // tab's candidate pool so the single top-level Siphon button downloads the live stream.
+  if (window.top !== window.self) {
+    const seenFrameUrls = new Set();
+    function reportUrl(raw, isAudio) {
+      const u = String(raw || "").trim();
+      if (!u || (!u.startsWith("http://") && !u.startsWith("https://"))) return;
+      if (seenFrameUrls.has(u)) return;
+      seenFrameUrls.add(u);
+      try {
+        chrome.runtime.sendMessage({
+          type: "ADD_FRAME_CANDIDATE",
+          url: u,
+          mime_type: isAudio ? "audio/mpeg" : "",
+          referer: window.location.href,
+          title: document.title || ""
+        });
+      } catch {
+        // Ignore if extension reloaded.
+      }
+    }
+    function scanFrameMedia() {
+      for (const el of querySelectorAllDeep(document, "video, audio")) {
+        const isAudio = el.tagName === "AUDIO";
+        if (el.currentSrc) reportUrl(el.currentSrc, isAudio);
+        if (el.src) reportUrl(el.src, isAudio);
+        for (const src of Array.from(el.querySelectorAll("source"))) {
+          if (src.src) reportUrl(src.src, isAudio);
+        }
+      }
+    }
+    scanFrameMedia();
+    document.addEventListener("play", scanFrameMedia, true);
+    document.addEventListener("loadedmetadata", scanFrameMedia, true);
+    const frameObs = new MutationObserver(scanFrameMedia);
+    frameObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+    setInterval(scanFrameMedia, 2000);
+    return;
+  }
+
   const MIN_WIDTH = 180;
   const MIN_HEIGHT = 120;
   const MIN_IMG_WIDTH = 180;
@@ -19,7 +128,9 @@
   const EST_BTN_H = 30;
   const SETTINGS_KEY = "siphon_settings";
   const DEFAULT_SETTINGS = {
+    language: "pt-BR",
     extensionEnabled: true,
+    routeExtensionToDesktop: true,
     disabledSites: [],
     overlayEnabled: true,
     overlayVideo: true,
@@ -27,6 +138,10 @@
     overlayImages: true,
     overlayFeaturedImages: false
   };
+
+  function isEn() {
+    return settings.language === "en";
+  }
 
   const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
   const MAX_THUMB_CACHE = 16;
@@ -97,6 +212,44 @@
       position: fixed;
       z-index: 2147483640;
       pointer-events: none;
+    }
+    .vg-yt-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      vertical-align: middle;
+    }
+    .vg-yt-trigger {
+      pointer-events: auto;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #161a20;
+      color: #f97316;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+    }
+    .vg-yt-trigger:hover {
+      background: #f97316;
+      border-color: #f97316;
+      color: #111317;
+    }
+    .vg-yt-trigger:active {
+      transform: scale(0.95);
+    }
+    .vg-yt-trigger:focus-visible {
+      outline: 2px solid #f97316;
+      outline-offset: 2px;
+    }
+    .vg-yt-trigger svg {
+      width: 18px;
+      height: 18px;
+      display: block;
     }
     .vg-trigger {
       pointer-events: auto;
@@ -414,8 +567,83 @@
       color: #b4becc;
       font-variant-numeric: tabular-nums;
     }
+    .vg-panel.vg-panel-dropdown {
+      position: absolute;
+      width: 560px;
+      max-width: calc(100vw - 24px);
+      max-height: 440px;
+      border-radius: 10px;
+      border: 1px solid #2c3543;
+      background: #0f1115;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
+      padding: 10px 12px 12px;
+      transform-origin: top left;
+      animation: vg-drop-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    @keyframes vg-drop-in {
+      from {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+    .vg-panel-dropdown .vg-panel-head {
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+    }
+    .vg-panel-dropdown .vg-card {
+      display: grid;
+      grid-template-columns: 168px minmax(0, 1fr);
+      gap: 0;
+      align-items: stretch;
+    }
+    .vg-panel-dropdown .vg-thumb-wrap {
+      aspect-ratio: 16 / 9;
+      height: 100%;
+      min-height: 104px;
+      border-bottom: none;
+      border-right: 1px solid #262d38;
+    }
+    .vg-panel-dropdown .vg-card-body {
+      padding: 10px 12px;
+      gap: 8px;
+      justify-content: space-between;
+    }
+    .vg-panel-dropdown .vg-video-title {
+      font-size: 13px;
+      line-height: 1.32;
+      -webkit-line-clamp: 2;
+    }
+    .vg-panel-dropdown .vg-controls-row {
+      display: flex;
+      gap: 7px;
+      align-items: flex-end;
+    }
+    .vg-panel-dropdown .vg-controls-row > div {
+      flex: 1;
+      min-width: 0;
+    }
+    .vg-panel-dropdown .vg-actions {
+      gap: 7px;
+    }
+    .vg-panel-dropdown .vg-btn {
+      height: 32px;
+    }
+    @media (max-width: 600px) {
+      .vg-panel-dropdown .vg-card {
+        grid-template-columns: 1fr;
+      }
+      .vg-panel-dropdown .vg-thumb-wrap {
+        border-right: none;
+        border-bottom: 1px solid #262d38;
+      }
+    }
     @media (prefers-reduced-motion: reduce) {
-      .vg-trigger, .vg-fill { transition: none; }
+      .vg-trigger, .vg-yt-trigger, .vg-fill { transition: none; }
+      .vg-panel.vg-panel-dropdown { animation: none; }
     }
   `;
 
@@ -533,8 +761,30 @@
     if (clickedEl && (clickedEl.tagName === "VIDEO" || clickedEl.tagName === "AUDIO")) {
       addFromMedia(clickedEl);
     }
-    for (const v of Array.from(document.querySelectorAll("video, audio"))) {
+    for (const v of querySelectorAllDeep(document, "video, audio")) {
       if (v !== clickedEl) addFromMedia(v);
+    }
+    try {
+      const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
+      if (rawBuf) {
+        const parsed = JSON.parse(rawBuf);
+        if (Array.isArray(parsed)) {
+          for (const d of parsed) {
+            if (!d || !d.url || seen.has(d.url)) continue;
+            seen.add(d.url);
+            candidates.push({
+              url: d.url,
+              title: d.title || pageTitle,
+              poster: ogImage,
+              referer: d.referer || window.location.href,
+              source_type: d.source_type || "direct",
+              mime_type: d.mime_type || ""
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed dataset buffer.
     }
 
     return {
@@ -733,7 +983,7 @@
 
   function createPanel(entry) {
     const panel = document.createElement("div");
-    panel.className = "vg-panel";
+    panel.className = entry.isYouTubeSlot ? "vg-panel vg-panel-dropdown" : "vg-panel";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Siphon opcoes de midia");
 
@@ -752,8 +1002,8 @@
       const muteBtn = document.createElement("button");
       muteBtn.type = "button";
       muteBtn.className = "vg-mute-btn";
-      muteBtn.title = `Desativar botoes em ${host}`;
-      muteBtn.textContent = "Ocultar neste site";
+      muteBtn.title = isEn() ? `Disable buttons on ${host}` : `Desativar botoes em ${host}`;
+      muteBtn.textContent = isEn() ? "Hide on this site" : "Ocultar neste site";
       muteBtn.addEventListener("click", async () => {
         await sendMessage({ type: "DISABLE_SITE", host, disabled: true });
         settings = {
@@ -799,7 +1049,25 @@
 
     entry.panel = panel;
     entry.panelContent = content;
-    entry.shadow.appendChild(panel);
+    if (entry.isYouTubeSlot) {
+      // Mount dropdown on documentElement so page scroll reveals it naturally below the button
+      // without covering the YouTube video player.
+      if (!entry.dropdownHost) {
+        const dHost = document.createElement("div");
+        dHost.setAttribute("data-videograb-overlay", "true");
+        dHost.setAttribute("data-videograb-dropdown", "true");
+        const dShadow = dHost.attachShadow({ mode: "open" });
+        const dStyle = document.createElement("style");
+        dStyle.textContent = OVERLAY_CSS;
+        dShadow.appendChild(dStyle);
+        document.documentElement.appendChild(dHost);
+        entry.dropdownHost = dHost;
+        entry.dropdownShadow = dShadow;
+      }
+      entry.dropdownShadow.appendChild(panel);
+    } else {
+      entry.shadow.appendChild(panel);
+    }
     positionPanel(entry);
     if (entry.kind === "image") {
       void loadImageForEntry(entry, content, false);
@@ -811,17 +1079,35 @@
   function positionPanel(entry) {
     if (!entry.panel) return;
     const btnRect = entry.button.getBoundingClientRect();
+    if (entry.isYouTubeSlot) {
+      const panelWidth = Math.min(560, window.innerWidth - 24);
+      let left = btnRect.left;
+      if (left < 12) left = 12;
+      if (left + panelWidth > window.innerWidth - 12) {
+        left = Math.max(12, window.innerWidth - panelWidth - 12);
+      }
+      const docLeft = Math.round(window.scrollX + left);
+      const docTop = Math.round(window.scrollY + btnRect.bottom + 10);
+      entry.panel.style.position = "absolute";
+      entry.panel.style.left = `${docLeft}px`;
+      entry.panel.style.top = `${docTop}px`;
+      entry.panel.style.width = `${Math.round(panelWidth)}px`;
+      entry.panel.style.maxHeight = "440px";
+      return;
+    }
+
     const panelWidth = Math.min(340, window.innerWidth - 24);
     let left = btnRect.right - panelWidth;
     if (left < 12) left = 12;
     if (left + panelWidth > window.innerWidth - 12) {
       left = window.innerWidth - panelWidth - 12;
     }
-    let top = btnRect.bottom + 8;
     const maxBottom = window.innerHeight - 12;
+    let top = btnRect.bottom + 8;
     if (top + 280 > maxBottom && btnRect.top > 300) {
       top = Math.max(12, btnRect.top - 300);
     }
+    entry.panel.style.maxHeight = `${Math.round(Math.max(220, maxBottom - top))}px`;
     entry.panel.style.left = `${Math.round(left)}px`;
     entry.panel.style.top = `${Math.round(top)}px`;
   }
@@ -832,6 +1118,11 @@
       openEntry.panel.remove();
       openEntry.panel = null;
       openEntry.panelContent = null;
+    }
+    if (openEntry.dropdownHost) {
+      openEntry.dropdownHost.remove();
+      openEntry.dropdownHost = null;
+      openEntry.dropdownShadow = null;
     }
     openEntry = null;
   }
@@ -947,8 +1238,29 @@
 
     dlBtn.addEventListener("click", async () => {
       dlBtn.disabled = true;
-      dlBtn.textContent = "Preparando...";
+      dlBtn.textContent = isEn() ? "Sending..." : "Preparando...";
       statusLine.hidden = true;
+      if (settings.routeExtensionToDesktop !== false) {
+        const queued = await sendMessage({
+          type: "API_ENQUEUE_DESKTOP",
+          payload: {
+            url: primaryUrl,
+            pageUrl: window.location.href,
+            title,
+            kind: "image",
+            source: "extension"
+          }
+        });
+        if (queued && queued.ok) {
+          statusLine.hidden = false;
+          statusLine.textContent = isEn()
+            ? "Sent to Siphon Desktop accelerator."
+            : "Enviado para o acelerador do Siphon Desktop.";
+          dlBtn.disabled = false;
+          dlBtn.textContent = isEn() ? "Send again" : "Enviar novamente";
+          return;
+        }
+      }
       const res = await sendMessage({
         type: "API_PREPARE_IMAGE",
         payload: {
@@ -1190,7 +1502,6 @@
     }
     select.disabled = Boolean(video.drm_protected);
     selectWrap.append(label, select);
-    body.appendChild(selectWrap);
 
     const brWrap = document.createElement("div");
     const brId = `vg-br-${video.id}`;
@@ -1219,7 +1530,11 @@
     losslessNote.className = "vg-meta";
     losslessNote.textContent = "Formato sem perda (taxa automatica).";
     brWrap.append(brLabel, brSelect, losslessNote);
-    body.appendChild(brWrap);
+
+    const controlsRow = document.createElement("div");
+    controlsRow.className = "vg-controls-row";
+    controlsRow.append(selectWrap, brWrap);
+    body.appendChild(controlsRow);
 
     function syncBr() {
       const q = select.value || "best";
@@ -1287,8 +1602,37 @@
       dlBtn.textContent = "Iniciando...";
       progress.hidden = false;
       fill.style.width = "0%";
-      stageSpan.textContent = "Na fila";
+      stageSpan.textContent = isEn() ? "Queued" : "Na fila";
       statsSpan.textContent = "";
+
+      if (settings.routeExtensionToDesktop !== false && (video.id || video.url || video.source_url || video.page_url || window.location.href)) {
+        const isAudioChoice = chosenQuality.startsWith("audio-") || Boolean(video.is_audio_only);
+        const kind = video.is_playlist ? "playlist" : (isAudioChoice ? "audio" : "video");
+        const audioFormat = chosenQuality.startsWith("audio-") ? chosenQuality.slice(6) : "";
+        const queued = await sendMessage({
+          type: "API_ENQUEUE_DESKTOP",
+          payload: {
+            video_id: video.id || "",
+            url: video.url || video.source_url || video.page_url || window.location.href,
+            pageUrl: video.page_url || window.location.href,
+            title: video.title || "",
+            kind,
+            quality: chosenQuality.startsWith("audio-") ? "best" : chosenQuality,
+            audioFormat,
+            audioBitrate: brSelect.value || "0",
+            source: "extension"
+          }
+        });
+        if (queued && queued.ok) {
+          fill.style.width = "100%";
+          stageSpan.textContent = isEn() ? "Sent to Siphon Desktop" : "Enviado ao Siphon Desktop";
+          statsSpan.textContent = queued.data && queued.data.targetDir ? queued.data.targetDir : "";
+          dlBtn.disabled = false;
+          audioBtn.disabled = false;
+          dlBtn.textContent = isEn() ? "Send again" : "Enviar novamente";
+          return;
+        }
+      }
 
       const start = await sendMessage({
         type: "API_START_DOWNLOAD",
@@ -1437,15 +1781,15 @@
     btn.type = "button";
     btn.className = "vg-trigger";
     const ariaLabel = kind === "image"
-      ? "Baixar imagem em alta qualidade com Siphon"
+      ? (isEn() ? "Download high-res image with Siphon" : "Baixar imagem em alta qualidade com Siphon")
       : kind === "audio"
-        ? "Baixar audio com Siphon"
-        : "Baixar video com Siphon";
+        ? (isEn() ? "Download audio with Siphon" : "Baixar audio com Siphon")
+        : (isEn() ? "Download video with Siphon" : "Baixar video com Siphon");
     const labelText = kind === "image"
-      ? "Baixar imagem"
+      ? (isEn() ? "Download image" : "Baixar imagem")
       : kind === "audio"
-        ? "Baixar audio"
-        : "Baixar video";
+        ? (isEn() ? "Download audio" : "Baixar audio")
+        : (isEn() ? "Download video" : "Baixar video");
     btn.setAttribute("aria-label", ariaLabel);
     const iconSvg = kind === "image"
       ? `<svg class="vg-dot" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/><circle cx="9" cy="10" r="2" fill="#111317"/><path d="M5.5 17L10.5 12L14 15.5L16.5 13L19.5 17H5.5Z" fill="#111317"/></svg>`
@@ -1487,8 +1831,124 @@
     entries.delete(el);
   }
 
+  let ytEntry = null;
+
+  function isYouTubeWatchPage() {
+    const host = currentHostname();
+    if (host !== "youtube.com" && host !== "www.youtube.com" && host !== "m.youtube.com") {
+      return false;
+    }
+    return window.location.pathname === "/watch";
+  }
+
+  function findYouTubeBellAnchor() {
+    const subscribe = document.querySelector("ytd-watch-metadata #subscribe-button") ||
+      document.querySelector("ytd-video-owner-renderer #subscribe-button");
+    if (subscribe && subscribe.parentElement) {
+      return { parent: subscribe.parentElement, after: subscribe };
+    }
+    const owner = document.querySelector("ytd-watch-metadata #owner") ||
+      document.querySelector("ytd-video-owner-renderer");
+    if (owner) {
+      return { parent: owner, after: null };
+    }
+    return null;
+  }
+
+  function removeYouTubeEntry() {
+    if (!ytEntry) return;
+    if (openEntry === ytEntry) closePanel();
+    ytEntry.host.remove();
+    ytEntry = null;
+  }
+
+  function syncYouTubeButton(videos) {
+    if (!isYouTubeWatchPage() || (!settings.overlayVideo && !settings.overlayAudio)) {
+      removeYouTubeEntry();
+      return;
+    }
+    const anchor = findYouTubeBellAnchor();
+    if (!anchor) return;
+
+    const mainVideo = videos.find((v) => v.closest && v.closest("#movie_player")) || videos[0] || document.querySelector("video");
+
+    if (!ytEntry) {
+      const host = document.createElement("div");
+      host.setAttribute("data-videograb-overlay", "true");
+      host.setAttribute("data-videograb-yt-slot", "true");
+      host.style.display = "inline-flex";
+      host.style.alignItems = "center";
+      host.style.flexShrink = "0";
+      host.style.marginLeft = "8px";
+      host.style.verticalAlign = "middle";
+
+      const shadow = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = OVERLAY_CSS;
+
+      const wrap = document.createElement("div");
+      wrap.className = "vg-yt-wrap";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vg-yt-trigger";
+      btn.title = "Baixar video ou audio com Siphon";
+      btn.setAttribute("aria-label", "Baixar video ou audio com Siphon");
+      btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+
+      wrap.appendChild(btn);
+      shadow.append(style, wrap);
+
+      ytEntry = {
+        el: mainVideo || document.documentElement,
+        kind: "video",
+        isYouTubeSlot: true,
+        host,
+        shadow,
+        wrap,
+        button: btn,
+        panel: null,
+        panelContent: null
+      };
+
+      btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (openEntry === ytEntry) {
+          closePanel();
+          return;
+        }
+        closePanel();
+        openEntry = ytEntry;
+        createPanel(ytEntry);
+      });
+    } else if (mainVideo) {
+      ytEntry.el = mainVideo;
+    }
+
+    const needInsert = !ytEntry.host.isConnected || ytEntry.host.parentElement !== anchor.parent;
+    if (needInsert) {
+      if (anchor.after && anchor.after.nextSibling) {
+        anchor.parent.insertBefore(ytEntry.host, anchor.after.nextSibling);
+      } else if (anchor.after) {
+        anchor.parent.appendChild(ytEntry.host);
+      } else {
+        anchor.parent.appendChild(ytEntry.host);
+      }
+    }
+
+    if (openEntry === ytEntry && ytEntry.panel) {
+      positionPanel(ytEntry);
+    }
+    if (mainVideo) {
+      scheduleBackgroundPrefetch(mainVideo);
+    }
+  }
+
   function clearAllEntries() {
     closePanel();
+    removeYouTubeEntry();
     hoveredImage = null;
     for (const entry of Array.from(entries.values())) {
       entry.host.remove();
@@ -1505,6 +1965,32 @@
     return false;
   }
 
+  const BLOCKED_IFRAME_HOST_RE = /(googlesyndication|doubleclick|googletagmanager|adservice|adnxs|taboola|outbrain|mgid|recaptcha|hcaptcha|turnstile|challenges\.cloudflare|disqus|facebook\.com\/plugins|accounts\.google|stripe\.com|paypal\.com|twitter\.com\/widgets|platform\.twitter)/i;
+
+  function isEligiblePlayerIframe(iframe) {
+    if (!iframe || !iframe.isConnected) return false;
+    const rawSrc = (iframe.getAttribute("src") || iframe.getAttribute("data-src") || "").trim();
+    const allow = (iframe.getAttribute("allow") || "").toLowerCase();
+    const title = (iframe.getAttribute("title") || "").toLowerCase();
+    const idCls = `${iframe.id || ""} ${iframe.className || ""}`.toLowerCase();
+    if (rawSrc && BLOCKED_IFRAME_HOST_RE.test(rawSrc)) return false;
+    if (/captcha|turnstile|adsense|banner|comment|disqus|chat|widget/i.test(`${title} ${idCls}`)) return false;
+
+    const r = iframe.getBoundingClientRect();
+    if (r.width < 320 || r.height < 180) return false;
+    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+
+    // Require strong video/player hints OR a prominent 16:9-ish media frame.
+    const hasPlayerHint =
+      iframe.hasAttribute("allowfullscreen") ||
+      allow.includes("fullscreen") ||
+      allow.includes("autoplay") ||
+      allow.includes("encrypted-media") ||
+      /player|video|embed|stream|watch|episode|anime|film|movie|vimeo|youtube|dailymotion|ok\.ru|jwplayer|vidcloud|filemoon|dood|mixdrop/i.test(`${rawSrc} ${title} ${idCls}`);
+    const ratio = r.width / Math.max(1, r.height);
+    return hasPlayerHint || (r.width >= 480 && ratio >= 1.2 && ratio <= 2.4);
+  }
+
   function syncOverlays() {
     rafPending = false;
     if (normUrl(window.location.href) !== normUrl(lastUrl)) {
@@ -1518,8 +2004,14 @@
       return;
     }
 
-    const videos = settings.overlayVideo ? Array.from(document.querySelectorAll("video")) : [];
-    const audios = settings.overlayAudio ? Array.from(document.querySelectorAll("audio")) : [];
+    const videos = settings.overlayVideo ? querySelectorAllDeep(document, "video") : [];
+    const audios = settings.overlayAudio ? querySelectorAllDeep(document, "audio") : [];
+    const onYouTubeWatch = isYouTubeWatchPage();
+    if (onYouTubeWatch) {
+      syncYouTubeButton(videos);
+    } else {
+      removeYouTubeEntry();
+    }
     const activeImages = new Set();
 
     // Only keep an image button on hover (unless user explicitly opted into featured images).
@@ -1546,7 +2038,11 @@
       activeImages.add(openEntry.el);
     }
 
-    const videoSet = new Set(videos);
+    const iframes = (!onYouTubeWatch && settings.overlayVideo && videos.length === 0)
+      ? Array.from(document.querySelectorAll("iframe")).filter(isEligiblePlayerIframe)
+      : [];
+
+    const videoSet = new Set(onYouTubeWatch ? [] : [...videos, ...iframes]);
     const audioSet = new Set(audios);
     for (const [el, entry] of Array.from(entries.entries())) {
       if (entry.kind === "video" && !videoSet.has(el)) {
@@ -1561,14 +2057,33 @@
     const placedBoxes = [];
     let firstMediaEl = null;
 
-    for (const v of videos) {
-      const vis = getVideoVisibleRect(v);
-      if (!vis) {
-        removeEntry(v);
-        continue;
+    if (!onYouTubeWatch) {
+      for (const v of videos) {
+        const vis = getVideoVisibleRect(v);
+        if (!vis) {
+          removeEntry(v);
+          continue;
+        }
+        if (!firstMediaEl) firstMediaEl = v;
+        placeEntry(v, "video", vis, placedBoxes);
       }
-      if (!firstMediaEl) firstMediaEl = v;
-      placeEntry(v, "video", vis, placedBoxes);
+      for (const f of iframes) {
+        const r = f.getBoundingClientRect();
+        const vis = {
+          left: Math.max(0, r.left),
+          top: Math.max(0, r.top),
+          right: Math.min(window.innerWidth, r.right),
+          bottom: Math.min(window.innerHeight, r.bottom),
+          width: Math.min(window.innerWidth, r.right) - Math.max(0, r.left),
+          height: Math.min(window.innerHeight, r.bottom) - Math.max(0, r.top)
+        };
+        if (vis.width < 220 || vis.height < 140) {
+          removeEntry(f);
+          continue;
+        }
+        if (!firstMediaEl) firstMediaEl = f;
+        placeEntry(f, "video", vis, placedBoxes);
+      }
     }
 
     for (const a of audios) {
@@ -1599,7 +2114,15 @@
 
   function placeEntry(el, kind, visRect, placedBoxes) {
     // Anchor strictly inside the clipped visible rectangle of the media element.
-    const top = Math.round(visRect.top + INSET);
+    // On full-viewport custom players (e.g. animefire.one), shift down 56px so we never cover
+    // the player's top-right volume/settings/fullscreen controls.
+    const isFullViewportPlayer =
+      kind === "video" &&
+      visRect.width >= window.innerWidth * 0.85 &&
+      visRect.height >= window.innerHeight * 0.75 &&
+      visRect.top <= 24;
+    const topOffset = isFullViewportPlayer ? 56 : INSET;
+    const top = Math.round(visRect.top + topOffset);
     const rightEdge = Math.round(visRect.right - INSET);
     const leftEdge = rightEdge - EST_BTN_W;
     const rightCss = Math.max(8, window.innerWidth - rightEdge);
@@ -1638,8 +2161,11 @@
       return;
     }
     const target = e.target;
-    if (openEntry && e.composedPath && e.composedPath().includes(openEntry.host)) {
-      return;
+    if (openEntry && e.composedPath) {
+      const path = e.composedPath();
+      if (path.includes(openEntry.host) || (openEntry.dropdownHost && path.includes(openEntry.dropdownHost))) {
+        return;
+      }
     }
     let foundImg = null;
     if (target && target.tagName === "IMG") {
@@ -1679,7 +2205,12 @@
 
   document.addEventListener("click", (e) => {
     if (!openEntry) return;
-    if (e.composedPath && e.composedPath().includes(openEntry.host)) return;
+    if (e.composedPath) {
+      const path = e.composedPath();
+      if (path.includes(openEntry.host) || (openEntry.dropdownHost && path.includes(openEntry.dropdownHost))) {
+        return;
+      }
+    }
     closePanel();
   });
 
@@ -1698,6 +2229,19 @@
           clearAllEntries();
         } else {
           scheduleSync();
+        }
+      }
+    });
+  }
+
+  // Auto-refresh an open empty/warning panel the moment a live stream is captured (e.g. after pressing Play).
+  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === "CANDIDATE_CAPTURED" && openEntry && openEntry.kind === "video" && openEntry.panelContent) {
+        const key = normUrl(findPostPermalink(openEntry.el));
+        const cached = inspectCache.get(key);
+        if (!cached || !cached.data || !Array.isArray(cached.data.videos) || cached.data.videos.length === 0) {
+          void loadVideosForEntry(openEntry, openEntry.panelContent, true);
         }
       }
     });

@@ -1,0 +1,93 @@
+name: "Windows Desktop Release"
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 1.2.0)"
+        required: true
+        default: "1.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    name: "build-windows-release"
+    runs-on: "windows-latest"
+    timeout-minutes: 25
+    steps:
+      - name: "Checkout"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
+
+      - name: "Setup Go"
+        uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
+        with:
+          go-version: "stable"
+          cache-dependency-path: "backend/go.mod"
+
+      - name: "Install Wails CLI v2"
+        shell: "pwsh"
+        run: |
+          go install "github.com/wailsapp/wails/v2/cmd/wails@v2.17.7"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Determine release version"
+        id: "meta"
+        shell: "pwsh"
+        env:
+          EVENT_NAME: "${{ github.event_name }}"
+          REF_NAME: "${{ github.ref_name }}"
+          INPUT_VERSION: "${{ github.event.inputs.version }}"
+        run: |
+          if ($env:EVENT_NAME -eq "push" -and $env:REF_NAME.StartsWith("v")) {
+            $tag = $env:REF_NAME
+            $ver = $tag.Substring(1)
+          } else {
+            $ver = $env:INPUT_VERSION.Trim().TrimStart("v")
+            $tag = "v$ver"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: "Build Desktop App, Installer, Portable ZIP and Extension ZIP"
+        shell: "pwsh"
+        env:
+          RELEASE_VERSION: "${{ steps.meta.outputs.version }}"
+        run: |
+          & "./scripts/build-release.ps1" -Version "$env:RELEASE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Publish GitHub Release assets"
+        shell: "pwsh"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          TAG_NAME: "${{ steps.meta.outputs.tag }}"
+          RELEASE_VERSION: "${{ steps.meta.outputs.version }}"
+        run: |
+          $assets = Get-ChildItem -Path "release-dist" -File | ForEach-Object { $_.FullName }
+          if (-not $assets -or $assets.Count -eq 0) {
+            throw "No release artifacts found in release-dist."
+          }
+
+          $notes = @(
+            "## Siphon $($env:TAG_NAME) (Windows Desktop & Extension)",
+            "",
+            "- **Installer (.exe)**: ``Siphon-Setup-v$($env:RELEASE_VERSION)-windows-amd64.exe`` (choose install drive & folder, shortcuts, Start with Windows, auto-extract extension)",
+            "- **Portable (.zip)**: ``Siphon-v$($env:RELEASE_VERSION)-windows-amd64-portable.zip``",
+            "- **Browser Extension (.zip)**: ``Siphon-Extension-v$($env:RELEASE_VERSION).zip`` (required for Chrome, Brave, Edge, Opera, Vivaldi)",
+            "- **Checksums**: ``SHA256SUMS.txt``",
+            "",
+            "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
+          ) -join "`n"
+
+          & gh release view "$env:TAG_NAME" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload "$env:TAG_NAME" $assets --clobber
+          } else {
+            & gh release create "$env:TAG_NAME" $assets --title "Siphon $env:TAG_NAME" --notes "$notes" --latest
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

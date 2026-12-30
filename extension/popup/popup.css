@@ -815,6 +815,19 @@ button:disabled {
   padding-left: 16px;
 }
 
+.setting-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .setting-copy {
   display: flex;
   flex-direction: column;

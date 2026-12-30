@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/detector"
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/hwaccel"
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/procutil"
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
@@ -63,15 +65,31 @@ type job struct {
 }
 
 type Manager struct {
-	ytdlpBin  string
-	ffmpegBin string
-	baseDir   string
-	timeout   time.Duration
-	ttl       time.Duration
-	sem       chan struct{}
+	ytdlpBin     string
+	ffmpegBin    string
+	baseDir      string
+	timeout      time.Duration
+	ttl          time.Duration
+	sem          chan struct{}
+	videoEncoder string
 
 	mu   sync.RWMutex
 	jobs map[string]*job
+}
+
+func (m *Manager) SetVideoEncoder(pref string) {
+	m.mu.Lock()
+	m.videoEncoder = hwaccel.NormalizePref(pref)
+	m.mu.Unlock()
+}
+
+func (m *Manager) getVideoEncoder() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.videoEncoder == "" {
+		return hwaccel.PrefAuto
+	}
+	return m.videoEncoder
 }
 
 func NewManager(ytdlpBin, ffmpegBin, tempDir string, maxConcurrent int, timeout, ttl time.Duration) *Manager {
@@ -428,6 +446,7 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 	args = append(args, "--", j.video.MediaURL)
 
 	cmd := exec.CommandContext(ctx, m.ytdlpBin, args...)
+	procutil.HideWindow(cmd)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -587,6 +606,7 @@ func (m *Manager) executeDirectFFmpeg(ctx context.Context, j *job, container str
 	})
 
 	cmd := exec.CommandContext(ctx, m.ffmpegBin, args...)
+	procutil.HideWindow(cmd)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -666,6 +686,7 @@ func (m *Manager) probeMP4Codecs(ctx context.Context, path string) (mp4CodecInfo
 		"-show_entries", "stream=codec_type,codec_name,profile,pix_fmt",
 		path,
 	)
+	procutil.HideWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return mp4CodecInfo{}, err
@@ -723,38 +744,54 @@ func (m *Manager) ensureMP4Compatibility(ctx context.Context, j *job, srcPath st
 	})
 
 	outPath := filepath.Join(j.dir, "compat.mp4")
-	args := []string{"-y", "-loglevel", "error", "-i", srcPath}
-	if transcodeVideo {
-		args = append(args,
-			"-c:v", "libx264",
-			"-preset", "veryfast",
-			"-crf", "20",
-			"-pix_fmt", "yuv420p",
-		)
-	} else {
-		args = append(args, "-c:v", "copy")
-	}
-	if transcodeAudio {
-		args = append(args,
-			"-c:a", "aac",
-			"-profile:a", "aac_low",
-			"-b:a", "160k",
-			"-ac", "2",
-		)
-	} else if info.HasAudio {
-		args = append(args, "-c:a", "copy")
-	}
-	args = append(args, "-movflags", "+faststart", outPath)
-
-	cmd := exec.CommandContext(ctx, m.ffmpegBin, args...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return "", fmt.Errorf("ffmpeg compat transcode failed: %s", msg)
+	buildArgs := func(vArgs []string) []string {
+		a := []string{"-y", "-loglevel", "error", "-i", srcPath}
+		if transcodeVideo {
+			a = append(a, vArgs...)
+		} else {
+			a = append(a, "-c:v", "copy")
 		}
-		return "", err
+		if transcodeAudio {
+			a = append(a,
+				"-c:a", "aac",
+				"-profile:a", "aac_low",
+				"-b:a", "160k",
+				"-ac", "2",
+			)
+		} else if info.HasAudio {
+			a = append(a, "-c:a", "copy")
+		}
+		return append(a, "-movflags", "+faststart", outPath)
+	}
+
+	resolvedID, vArgs := hwaccel.VideoCodecArgs(m.ffmpegBin, m.getVideoEncoder())
+	log.Printf("download[%s] using video encoder=%s", j.snapshot.ID, resolvedID)
+	runFFmpeg := func(args []string) error {
+		cmd := exec.CommandContext(ctx, m.ffmpegBin, args...)
+		procutil.HideWindow(cmd)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg != "" {
+				return fmt.Errorf("ffmpeg compat transcode failed: %s", msg)
+			}
+			return err
+		}
+		return nil
+	}
+
+	if err := runFFmpeg(buildArgs(vArgs)); err != nil {
+		// Automatic safe fallback to CPU libx264 (Intel & AMD compatible) if a GPU encoder fails at runtime.
+		if transcodeVideo && resolvedID != hwaccel.PrefCPU {
+			log.Printf("download[%s] encoder %s failed (%v); retrying with CPU libx264", j.snapshot.ID, resolvedID, err)
+			cpuArgs := []string{"-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p"}
+			if fbErr := runFFmpeg(buildArgs(cpuArgs)); fbErr != nil {
+				return "", fbErr
+			}
+		} else {
+			return "", err
+		}
 	}
 	_ = os.Remove(srcPath)
 	return outPath, nil
