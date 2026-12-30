@@ -595,6 +595,7 @@ function createImageCard(image) {
       }
 
       // Fallback to browser download flow if desktop routing is off or unavailable.
+      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
       const res = await fetch(`${API_BASE}/api/v1/images/prepare`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

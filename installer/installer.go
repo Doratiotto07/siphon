@@ -490,10 +490,10 @@ func unzipSecure(data []byte, destDir string) error {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(dst, io.LimitReader(rc, 25<<20))
+		_, copyErr := io.CopyN(dst, rc, 25<<20)
 		_ = rc.Close()
 		closeErr := dst.Close()
-		if copyErr != nil {
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 			return copyErr
 		}
 		if closeErr != nil {

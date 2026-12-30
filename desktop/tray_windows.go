@@ -172,6 +172,7 @@ func acquireSingleInstance() (func(), bool) {
 func signalExistingInstance() {
 	cls, _ := windows.UTF16PtrFromString(trayClassName)
 	wnd, _ := windows.UTF16PtrFromString(trayWindowName)
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 FindWindowW requires UTF16 pointers
 	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(wnd)))
 	if hwnd != 0 {
 		_, _, _ = procPostMessageW.Call(hwnd, wmWakeupShow, 0, 0)
@@ -200,17 +201,22 @@ func (t *systemTray) runLoop() {
 	clsPtr, _ := windows.UTF16PtrFromString(trayClassName)
 	wndPtr, _ := windows.UTF16PtrFromString(trayWindowName)
 
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 WNDCLASSEXW requires struct size
+	wcSize := uint32(unsafe.Sizeof(wndClassExW{}))
 	wc := wndClassExW{
-		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		cbSize:        wcSize,
 		lpfnWndProc:   syscall.NewCallback(trayWndProc),
 		hInstance:     hInst,
 		lpszClassName: clsPtr,
 	}
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 RegisterClassExW requires struct pointer
 	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 CreateWindowExW requires class pointer
 		uintptr(unsafe.Pointer(clsPtr)),
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 CreateWindowExW requires window name pointer
 		uintptr(unsafe.Pointer(wndPtr)),
 		0, 0, 0, 0, 0,
 		0, 0, hInst, 0,
@@ -225,8 +231,10 @@ func (t *systemTray) runLoop() {
 	t.hIcon = hIcon
 	t.mu.Unlock()
 
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 NOTIFYICONDATAW requires struct size
+	nidSize := uint32(unsafe.Sizeof(notifyIconDataW{}))
 	nid := notifyIconDataW{
-		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
+		cbSize:           nidSize,
 		hWnd:             hwnd,
 		uID:              1,
 		uFlags:           nifMessage | nifIcon | nifTip,
@@ -234,29 +242,35 @@ func (t *systemTray) runLoop() {
 		hIcon:            hIcon,
 	}
 	copyUTF16(nid.szTip[:], "Siphon - Media & Download Accelerator")
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 Shell_NotifyIconW requires struct pointer
 	_, _, _ = procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 
 	var m msg
 	for {
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 GetMessageW requires MSG struct pointer
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(ret) <= 0 {
 			break
 		}
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 TranslateMessage requires MSG struct pointer
 		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 DispatchMessageW requires MSG struct pointer
 		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 
 	del := notifyIconDataW{
-		cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
+		cbSize: nidSize,
 		hWnd:   hwnd,
 		uID:    1,
 	}
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 Shell_NotifyIconW requires struct pointer
 	_, _, _ = procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&del)))
 }
 
 func loadTrayIcon(hInst uintptr) uintptr {
 	if exe, err := os.Executable(); err == nil {
 		exePtr, _ := windows.UTF16PtrFromString(exe)
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 ExtractIconW requires UTF16 path pointer
 		hIcon, _, _ := procExtractIconW.Call(hInst, uintptr(unsafe.Pointer(exePtr)), 0)
 		if hIcon > 1 {
 			return hIcon
@@ -280,13 +294,16 @@ func (t *systemTray) updateStatus(activeCount int, speedBPS float64) {
 	if activeCount > 0 {
 		tip = fmt.Sprintf("Siphon · %d ativo(s) · %.1f MB/s", activeCount, speedBPS/(1024*1024))
 	}
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 NOTIFYICONDATAW requires struct size
+	nidSize := uint32(unsafe.Sizeof(notifyIconDataW{}))
 	nid := notifyIconDataW{
-		cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
+		cbSize: nidSize,
 		hWnd:   hwnd,
 		uID:    1,
 		uFlags: nifTip,
 	}
 	copyUTF16(nid.szTip[:], tip)
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 Shell_NotifyIconW requires struct pointer
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
@@ -304,8 +321,10 @@ func (t *systemTray) showBalloon(title, body string) {
 	if hwnd == 0 {
 		return
 	}
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 NOTIFYICONDATAW requires struct size
+	nidSize := uint32(unsafe.Sizeof(notifyIconDataW{}))
 	nid := notifyIconDataW{
-		cbSize:      uint32(unsafe.Sizeof(notifyIconDataW{})),
+		cbSize:      nidSize,
 		hWnd:        hwnd,
 		uID:         1,
 		uFlags:      nifInfo,
@@ -313,6 +332,7 @@ func (t *systemTray) showBalloon(title, body string) {
 	}
 	copyUTF16(nid.szInfoTitle[:], title)
 	copyUTF16(nid.szInfo[:], body)
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 Shell_NotifyIconW requires struct pointer
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
@@ -358,6 +378,7 @@ func (t *systemTray) showContextMenu() {
 		if label != "" {
 			p, _ = windows.UTF16PtrFromString(label)
 		}
+		// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 AppendMenuW requires UTF16 string pointer
 		_, _, _ = procAppendMenuW.Call(menu, uintptr(flags), id, uintptr(unsafe.Pointer(p)))
 	}
 
@@ -381,6 +402,7 @@ func (t *systemTray) showContextMenu() {
 	appendItem(mfString, cmdExit, txt("Sair completamente", "Exit completely"))
 
 	var pt point
+	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 GetCursorPos requires POINT struct pointer
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	_, _, _ = procSetForegroundWnd.Call(hwnd)
 	cmdID, _, _ := procTrackPopupMenu.Call(
