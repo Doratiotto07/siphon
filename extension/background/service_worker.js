@@ -1,5 +1,95 @@
 const MAX_CANDIDATES_PER_TAB = 40;
 const STORAGE_PREFIX = "tab_media_";
+const URL_CACHE_KEY = "url_inspect_cache";
+const INSPECT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_CACHED_URLS = 25;
+const SETTINGS_KEY = "siphon_settings";
+const inFlightInspects = new Map();
+const lastTabUrls = new Map();
+const DEFAULT_SETTINGS = {
+  extensionEnabled: true,
+  disabledSites: [],
+  overlayEnabled: true,
+  overlayVideo: true,
+  overlayAudio: true,
+  overlayImages: true,
+  overlayFeaturedImages: false
+};
+let cachedSettings = { ...DEFAULT_SETTINGS };
+
+function normalizeSettings(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const disabledSites = Array.isArray(src.disabledSites)
+    ? Array.from(new Set(src.disabledSites.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean)))
+    : [];
+  return {
+    extensionEnabled: src.extensionEnabled !== false,
+    disabledSites,
+    overlayEnabled: src.overlayEnabled !== false,
+    overlayVideo: src.overlayVideo !== false,
+    overlayAudio: src.overlayAudio !== false,
+    overlayImages: src.overlayImages !== false,
+    overlayFeaturedImages: Boolean(src.overlayFeaturedImages)
+  };
+}
+
+function getSettingsStore() {
+  return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
+}
+
+async function loadSettings() {
+  try {
+    const store = getSettingsStore();
+    const data = await store.get(SETTINGS_KEY);
+    cachedSettings = normalizeSettings(data[SETTINGS_KEY]);
+  } catch {
+    cachedSettings = { ...DEFAULT_SETTINGS };
+  }
+  updateActionBadge(cachedSettings);
+  return cachedSettings;
+}
+
+async function saveSettings(patch) {
+  const current = await loadSettings();
+  const next = normalizeSettings({ ...current, ...(patch || {}) });
+  const store = getSettingsStore();
+  await store.set({ [SETTINGS_KEY]: next });
+  cachedSettings = next;
+  updateActionBadge(next);
+  return next;
+}
+
+function updateActionBadge(settings) {
+  if (!chrome.action || !chrome.action.setBadgeText) return;
+  if (!settings.extensionEnabled) {
+    void chrome.action.setBadgeText({ text: "OFF" });
+    if (chrome.action.setBadgeBackgroundColor) {
+      void chrome.action.setBadgeBackgroundColor({ color: "#4b5563" });
+    }
+  } else {
+    void chrome.action.setBadgeText({ text: "" });
+  }
+}
+
+void loadSettings();
+if (chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    void loadSettings();
+  });
+}
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    void loadSettings();
+  });
+}
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes[SETTINGS_KEY]) {
+      cachedSettings = normalizeSettings(changes[SETTINGS_KEY].newValue);
+      updateActionBadge(cachedSettings);
+    }
+  });
+}
 const IGNORED_EXTENSIONS = [
   ".ts",
   ".m4s",
@@ -52,7 +142,9 @@ function classifyMedia(rawUrl, contentType) {
     clean.endsWith(".webm") ||
     clean.endsWith(".mov") ||
     clean.endsWith(".m4v") ||
-    mime.startsWith("video/")
+    clean.endsWith(".m4a") ||
+    mime.startsWith("video/") ||
+    mime.startsWith("audio/")
   ) {
     return { source_type: "direct", mime_type: mime || "video/mp4" };
   }
@@ -63,16 +155,35 @@ function storageKey(tabId) {
   return `${STORAGE_PREFIX}${tabId}`;
 }
 
+function stripByteRange(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("bytestart") && !parsed.searchParams.has("byteend")) {
+      return rawUrl;
+    }
+    parsed.searchParams.delete("bytestart");
+    parsed.searchParams.delete("byteend");
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function recordUrlOrCleaned(rawUrl) {
+  return stripByteRange(rawUrl);
+}
+
 async function recordCandidate(tabId, candidate) {
   if (typeof tabId !== "number" || tabId < 0) return;
+  const cleanUrl = recordUrlOrCleaned(candidate.url);
   const key = storageKey(tabId);
   const current = await chrome.storage.session.get(key);
   const list = Array.isArray(current[key]) ? current[key] : [];
-  if (list.some((item) => item.url === candidate.url)) {
+  if (list.some((item) => item.url === cleanUrl)) {
     return;
   }
   list.unshift({
-    url: candidate.url,
+    url: cleanUrl,
     source_type: candidate.source_type,
     mime_type: candidate.mime_type,
     captured_at: Date.now()
@@ -85,6 +196,7 @@ async function recordCandidate(tabId, candidate) {
 
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
+    if (!cachedSettings.extensionEnabled) return;
     const info = classifyMedia(details.url, "");
     if (info) {
       void recordCandidate(details.tabId, { url: details.url, ...info });
@@ -95,6 +207,7 @@ chrome.webRequest.onBeforeRequest.addListener(
 
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
+    if (!cachedSettings.extensionEnabled) return;
     const header = (details.responseHeaders || []).find(
       (h) => h.name && h.name.toLowerCase() === "content-type"
     );
@@ -107,12 +220,113 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
+function normalizeCacheUrl(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    const parsed = new URL(String(rawUrl));
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return String(rawUrl);
+  }
+}
+
+function pruneUrlCacheMap(rawMap, now = Date.now()) {
+  const map = rawMap && typeof rawMap === "object" ? { ...rawMap } : {};
+  let changed = false;
+  for (const [urlKey, entry] of Object.entries(map)) {
+    if (!entry || typeof entry !== "object" || now - (entry.cachedAt || 0) > INSPECT_TTL_MS) {
+      delete map[urlKey];
+      changed = true;
+    }
+  }
+  const keys = Object.keys(map);
+  if (keys.length > MAX_CACHED_URLS) {
+    keys.sort((a, b) => (map[a].cachedAt || 0) - (map[b].cachedAt || 0));
+    const excess = keys.length - MAX_CACHED_URLS;
+    for (let i = 0; i < excess; i++) {
+      delete map[keys[i]];
+      changed = true;
+    }
+  }
+  return { map, changed };
+}
+
+async function sweepExpiredUrlCache() {
+  try {
+    const stored = await chrome.storage.session.get(URL_CACHE_KEY);
+    const { map, changed } = pruneUrlCacheMap(stored[URL_CACHE_KEY]);
+    if (changed) {
+      await chrome.storage.session.set({ [URL_CACHE_KEY]: map });
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+setInterval(() => {
+  void sweepExpiredUrlCache();
+}, INSPECT_TTL_MS);
+
+async function getCachedInspect(pageUrl) {
+  const wantUrl = normalizeCacheUrl(pageUrl);
+  if (!wantUrl) return null;
+  const stored = await chrome.storage.session.get(URL_CACHE_KEY);
+  const { map, changed } = pruneUrlCacheMap(stored[URL_CACHE_KEY]);
+  if (changed) {
+    await chrome.storage.session.set({ [URL_CACHE_KEY]: map });
+  }
+  const entry = map[wantUrl];
+  if (!entry) return null;
+  return entry;
+}
+
+async function setCachedInspect(pageUrl, data, images) {
+  const wantUrl = normalizeCacheUrl(pageUrl);
+  if (!wantUrl) return;
+  const videos = data && Array.isArray(data.videos) ? data.videos : [];
+  const imgs = Array.isArray(images) ? images : [];
+  if (videos.length === 0 && imgs.length === 0) return;
+  const stored = await chrome.storage.session.get(URL_CACHE_KEY);
+  const { map } = pruneUrlCacheMap(stored[URL_CACHE_KEY]);
+  const existing = map[wantUrl];
+  const mergedImages = imgs.length > 0 ? imgs : (existing && Array.isArray(existing.images) ? existing.images : []);
+  map[wantUrl] = {
+    pageUrl: wantUrl,
+    data: data || (existing ? existing.data : { page_url: wantUrl, videos: [] }),
+    images: mergedImages,
+    cachedAt: Date.now()
+  };
+  const finalPruned = pruneUrlCacheMap(map);
+  await chrome.storage.session.set({ [URL_CACHE_KEY]: finalPruned.map });
+}
+
+async function deleteCachedInspect(pageUrl) {
+  const wantUrl = normalizeCacheUrl(pageUrl);
+  const stored = await chrome.storage.session.get(URL_CACHE_KEY);
+  const { map } = pruneUrlCacheMap(stored[URL_CACHE_KEY]);
+  if (wantUrl && map[wantUrl]) {
+    delete map[wantUrl];
+  } else if (!wantUrl) {
+    await chrome.storage.session.remove(URL_CACHE_KEY);
+    return;
+  }
+  await chrome.storage.session.set({ [URL_CACHE_KEY]: map });
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  lastTabUrls.delete(tabId);
   void chrome.storage.session.remove(storageKey(tabId));
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url) {
+    const nextNorm = normalizeCacheUrl(changeInfo.url);
+    const prevNorm = lastTabUrls.get(tabId);
+    if (prevNorm && prevNorm === nextNorm) {
+      return;
+    }
+    lastTabUrls.set(tabId, nextNorm);
     void chrome.storage.session.remove(storageKey(tabId));
   }
 });
@@ -138,11 +352,68 @@ async function fetchThumbAsDataUrl(thumbPath) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return false;
 
+  if (message.type === "GET_SETTINGS") {
+    loadSettings()
+      .then((settings) => sendResponse({ ok: true, settings }))
+      .catch((err) => sendResponse({ ok: false, settings: { ...DEFAULT_SETTINGS }, error: err.message }));
+    return true;
+  }
+
+  if (message.type === "SET_SETTINGS") {
+    saveSettings(message.patch)
+      .then((settings) => sendResponse({ ok: true, settings }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === "DISABLE_SITE") {
+    const host = String(message.host || "").trim().toLowerCase();
+    loadSettings()
+      .then((current) => {
+        const set = new Set(current.disabledSites);
+        if (host) {
+          if (message.disabled === false) set.delete(host);
+          else set.add(host);
+        }
+        return saveSettings({ disabledSites: Array.from(set) });
+      })
+      .then((settings) => sendResponse({ ok: true, settings }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
   if (message.type === "GET_TAB_MEDIA") {
     const key = storageKey(message.tabId);
     chrome.storage.session.get(key).then((data) => {
       sendResponse({ candidates: Array.isArray(data[key]) ? data[key] : [] });
     });
+    return true;
+  }
+
+  if (message.type === "GET_CACHED_INSPECT") {
+    getCachedInspect(message.pageUrl || "")
+      .then((entry) => {
+        if (!entry) {
+          sendResponse({ ok: false, cached: false });
+          return;
+        }
+        sendResponse({ ok: true, cached: true, data: entry.data, images: entry.images || [], pageUrl: entry.pageUrl });
+      })
+      .catch(() => sendResponse({ ok: false, cached: false }));
+    return true;
+  }
+
+  if (message.type === "SAVE_INSPECT_CACHE") {
+    setCachedInspect(message.pageUrl || "", message.data || null, message.images || [])
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === "CLEAR_INSPECT_CACHE") {
+    deleteCachedInspect(message.pageUrl || "")
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -159,29 +430,57 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "API_INSPECT") {
     const tabId = sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : message.tabId;
+    const rawPageUrl = message.payload && message.payload.page_url ? message.payload.page_url : "";
+    const normPageUrl = normalizeCacheUrl(rawPageUrl);
+    const force = Boolean(message.force);
+    const flightKey = normPageUrl || `${tabId}`;
+
     (async () => {
-      let sniffed = [];
-      if (typeof tabId === "number" && tabId >= 0) {
-        const key = storageKey(tabId);
-        const stored = await chrome.storage.session.get(key);
-        sniffed = Array.isArray(stored[key]) ? stored[key] : [];
+      if (!force) {
+        const cached = await getCachedInspect(normPageUrl);
+        if (cached && cached.data && Array.isArray(cached.data.videos) && cached.data.videos.length > 0) {
+          sendResponse({ ok: true, cached: true, data: cached.data, images: cached.images || [] });
+          return;
+        }
+        if (inFlightInspects.has(flightKey)) {
+          const shared = await inFlightInspects.get(flightKey);
+          sendResponse(shared);
+          return;
+        }
       }
-      const payload = {
-        ...message.payload,
-        candidates: [...((message.payload && message.payload.candidates) || []), ...sniffed]
-      };
-      // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
-      const res = await fetch(`${API_BASE}/api/v1/inspect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        sendResponse({ ok: false, error: data.error || `HTTP ${res.status}` });
-        return;
+
+      const work = (async () => {
+        let sniffed = [];
+        if (typeof tabId === "number" && tabId >= 0) {
+          const key = storageKey(tabId);
+          const stored = await chrome.storage.session.get(key);
+          sniffed = Array.isArray(stored[key]) ? stored[key] : [];
+        }
+        const payload = {
+          ...message.payload,
+          candidates: [...((message.payload && message.payload.candidates) || []), ...sniffed]
+        };
+        // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
+        const res = await fetch(`${API_BASE}/api/v1/inspect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data.error || `HTTP ${res.status}` };
+        }
+        await setCachedInspect(normPageUrl, data, message.images || []);
+        return { ok: true, cached: false, data };
+      })();
+
+      inFlightInspects.set(flightKey, work);
+      try {
+        const result = await work;
+        sendResponse(result);
+      } finally {
+        inFlightInspects.delete(flightKey);
       }
-      sendResponse({ ok: true, data });
     })().catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }

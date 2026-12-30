@@ -3,6 +3,26 @@ const API_BASE = "http://127.0.0.1:8787";
 const els = {
   backendStatus: document.getElementById("backend-status"),
   offlineHint: document.getElementById("offline-hint"),
+  settingsToggleBtn: document.getElementById("settings-toggle-btn"),
+  settingsBackBtn: document.getElementById("settings-back-btn"),
+  powerToggleBtn: document.getElementById("power-toggle-btn"),
+  powerToggleLabel: document.getElementById("power-toggle-label"),
+  disabledBanner: document.getElementById("disabled-banner"),
+  reenableBtn: document.getElementById("reenable-btn"),
+  captureView: document.getElementById("capture-view"),
+  settingsView: document.getElementById("settings-view"),
+  quickSiteHost: document.getElementById("quick-site-host"),
+  siteOverlayToggle: document.getElementById("site-overlay-toggle"),
+  optExtensionEnabled: document.getElementById("opt-extension-enabled"),
+  optSiteEnabled: document.getElementById("opt-site-enabled"),
+  optSiteDesc: document.getElementById("opt-site-desc"),
+  overlaySettingsGroup: document.getElementById("overlay-settings-group"),
+  overlayKindsList: document.getElementById("overlay-kinds-list"),
+  optOverlayEnabled: document.getElementById("opt-overlay-enabled"),
+  optOverlayVideo: document.getElementById("opt-overlay-video"),
+  optOverlayAudio: document.getElementById("opt-overlay-audio"),
+  optOverlayImages: document.getElementById("opt-overlay-images"),
+  optOverlayFeaturedImages: document.getElementById("opt-overlay-featured-images"),
   loadForm: document.getElementById("load-form"),
   urlInput: document.getElementById("url-input"),
   loadBtn: document.getElementById("load-btn"),
@@ -17,12 +37,136 @@ const els = {
   videoList: document.getElementById("video-list")
 };
 
+const DEFAULT_SETTINGS = {
+  extensionEnabled: true,
+  disabledSites: [],
+  overlayEnabled: true,
+  overlayVideo: true,
+  overlayAudio: true,
+  overlayImages: true,
+  overlayFeaturedImages: false
+};
+
 let activeTabId = null;
 let activeTabUrl = "";
+let activeTabHost = "";
+let settings = { ...DEFAULT_SETTINGS };
+let settingsOpen = false;
 let lastVideos = [];
 let lastImages = [];
 let currentFilter = "all";
 const activeStreams = new Map();
+
+function hostFromUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ""));
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function isCurrentSiteEnabled() {
+  if (!activeTabHost) return true;
+  return !settings.disabledSites.includes(activeTabHost);
+}
+
+function setSettingsOpen(open) {
+  settingsOpen = Boolean(open);
+  els.captureView.hidden = settingsOpen;
+  els.settingsView.hidden = !settingsOpen;
+  els.settingsToggleBtn.classList.toggle("is-active", settingsOpen);
+  els.settingsToggleBtn.setAttribute("aria-expanded", String(settingsOpen));
+}
+
+function renderSettingsUI() {
+  const extOn = Boolean(settings.extensionEnabled);
+  const siteOn = isCurrentSiteEnabled();
+  const overlayOn = Boolean(settings.overlayEnabled);
+
+  els.powerToggleBtn.classList.toggle("is-on", extOn);
+  els.powerToggleBtn.classList.toggle("is-off", !extOn);
+  els.powerToggleBtn.setAttribute("aria-pressed", String(extOn));
+  els.powerToggleBtn.setAttribute("aria-label", extOn ? "Desativar extensao" : "Ativar extensao");
+  els.powerToggleBtn.title = extOn ? "Desativar extensao" : "Ativar extensao";
+  els.powerToggleLabel.textContent = extOn ? "Ativo" : "Pausado";
+
+  els.disabledBanner.hidden = extOn || settingsOpen;
+
+  els.quickSiteHost.textContent = activeTabHost || "pagina interna";
+  els.siteOverlayToggle.checked = extOn && overlayOn && siteOn;
+  els.siteOverlayToggle.disabled = !extOn || !overlayOn || !activeTabHost;
+  const quickLabel = els.siteOverlayToggle.closest(".switch-inline");
+  if (quickLabel) {
+    quickLabel.classList.toggle("is-disabled", els.siteOverlayToggle.disabled);
+  }
+
+  els.optExtensionEnabled.checked = extOn;
+  els.optSiteEnabled.checked = siteOn;
+  els.optSiteEnabled.disabled = !extOn || !activeTabHost;
+  els.optSiteDesc.textContent = activeTabHost
+    ? `Permitir botoes em ${activeTabHost}`
+    : "Indisponivel em paginas internas do navegador";
+
+  els.optOverlayEnabled.checked = overlayOn;
+  els.optOverlayEnabled.disabled = !extOn;
+  els.overlaySettingsGroup.classList.toggle("is-dimmed", !extOn);
+
+  const subDisabled = !extOn || !overlayOn;
+  els.overlayKindsList.classList.toggle("is-dimmed", subDisabled);
+  els.optOverlayVideo.checked = Boolean(settings.overlayVideo);
+  els.optOverlayVideo.disabled = subDisabled;
+  els.optOverlayAudio.checked = Boolean(settings.overlayAudio);
+  els.optOverlayAudio.disabled = subDisabled;
+  els.optOverlayImages.checked = Boolean(settings.overlayImages);
+  els.optOverlayImages.disabled = subDisabled;
+  els.optOverlayFeaturedImages.checked = Boolean(settings.overlayFeaturedImages);
+  els.optOverlayFeaturedImages.disabled = subDisabled;
+}
+
+async function loadSettingsFromBackground() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
+    if (res && res.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...res.settings };
+    }
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+  renderSettingsUI();
+}
+
+async function updateSettings(patch) {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "SET_SETTINGS", patch });
+    if (res && res.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...res.settings };
+    } else {
+      settings = { ...settings, ...patch };
+    }
+  } catch {
+    settings = { ...settings, ...patch };
+  }
+  renderSettingsUI();
+}
+
+async function setSiteDisabled(disabled) {
+  if (!activeTabHost) return;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "DISABLE_SITE",
+      host: activeTabHost,
+      disabled: Boolean(disabled)
+    });
+    if (res && res.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...res.settings };
+    }
+  } catch {
+    // Keep UI consistent with last known state.
+  }
+  renderSettingsUI();
+}
 
 function setView(view, payload = {}) {
   els.stateLoading.hidden = view !== "loading";
@@ -119,6 +263,7 @@ async function initActiveTab() {
   if (!tab) return;
   activeTabId = typeof tab.id === "number" ? tab.id : null;
   activeTabUrl = tab.url || "";
+  activeTabHost = hostFromUrl(activeTabUrl);
   if (activeTabUrl.startsWith("http://") || activeTabUrl.startsWith("https://")) {
     els.urlInput.value = activeTabUrl;
     els.playlistToggle.checked = looksLikePlaylistUrl(activeTabUrl);
@@ -673,15 +818,34 @@ function listenDownloadEvents(jobId, ui) {
   };
 }
 
-els.loadForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const targetUrl = els.urlInput.value.trim();
+async function runInspect(targetUrl, { force = false } = {}) {
   if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
     setView("error", {
       title: "URL invalida",
       text: "Informe um link completo com http:// ou https://."
     });
     return;
+  }
+
+  const isSameTab = activeTabId !== null && activeTabUrl && targetUrl === activeTabUrl;
+
+  if (!force && isSameTab) {
+    try {
+      const cached = await chrome.runtime.sendMessage({
+        type: "GET_CACHED_INSPECT",
+        tabId: activeTabId,
+        pageUrl: targetUrl
+      });
+      if (cached && cached.ok && cached.data && ((cached.data.videos || []).length > 0 || (cached.images || []).length > 0)) {
+        lastVideos = cached.data.videos || [];
+        lastImages = Array.isArray(cached.images) ? cached.images : [];
+        currentFilter = lastVideos.length > 0 ? "all" : (lastImages.length > 0 ? "images" : "all");
+        renderMedia(cached.data.warning || "");
+        return;
+      }
+    } catch {
+      // Fall through to live inspect.
+    }
   }
 
   const online = await checkBackend();
@@ -700,19 +864,32 @@ els.loadForm.addEventListener("submit", async (event) => {
     const payload = await collectTabContext(targetUrl);
     const { images: capturedImages, ...inspectPayload } = payload;
     inspectPayload.include_playlist = Boolean(els.playlistToggle.checked || looksLikePlaylistUrl(targetUrl));
-    // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
-    const res = await fetch(`${API_BASE}/api/v1/inspect`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(inspectPayload)
+
+    const res = await chrome.runtime.sendMessage({
+      type: "API_INSPECT",
+      tabId: isSameTab ? activeTabId : undefined,
+      payload: inspectPayload,
+      images: Array.isArray(capturedImages) ? capturedImages : [],
+      force: Boolean(force)
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res || !res.ok) {
+      throw new Error((res && res.error) || "Falha ao identificar midias.");
     }
+    const data = res.data || {};
     lastVideos = data.videos || [];
-    lastImages = Array.isArray(capturedImages) ? capturedImages : [];
+    lastImages = Array.isArray(capturedImages) && capturedImages.length > 0
+      ? capturedImages
+      : (Array.isArray(res.images) ? res.images : []);
     currentFilter = lastVideos.length > 0 ? "all" : (lastImages.length > 0 ? "images" : "all");
+    if (isSameTab && (lastVideos.length > 0 || lastImages.length > 0)) {
+      void chrome.runtime.sendMessage({
+        type: "SAVE_INSPECT_CACHE",
+        tabId: activeTabId,
+        pageUrl: targetUrl,
+        data,
+        images: lastImages
+      });
+    }
     renderMedia(data.warning || "");
   } catch (err) {
     setView("error", {
@@ -722,6 +899,11 @@ els.loadForm.addEventListener("submit", async (event) => {
   } finally {
     els.loadBtn.disabled = false;
   }
+}
+
+els.loadForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await runInspect(els.urlInput.value.trim(), { force: true });
 });
 
 els.filterTabs.addEventListener("click", (event) => {
@@ -729,6 +911,56 @@ els.filterTabs.addEventListener("click", (event) => {
   if (!btn || !btn.dataset.filter) return;
   currentFilter = btn.dataset.filter;
   renderMedia(els.warningBanner.hidden ? "" : els.warningBanner.textContent);
+});
+
+els.settingsToggleBtn.addEventListener("click", () => {
+  setSettingsOpen(!settingsOpen);
+  renderSettingsUI();
+});
+
+els.settingsBackBtn.addEventListener("click", () => {
+  setSettingsOpen(false);
+  renderSettingsUI();
+});
+
+els.powerToggleBtn.addEventListener("click", () => {
+  void updateSettings({ extensionEnabled: !settings.extensionEnabled });
+});
+
+els.reenableBtn.addEventListener("click", () => {
+  void updateSettings({ extensionEnabled: true });
+});
+
+els.siteOverlayToggle.addEventListener("change", () => {
+  void setSiteDisabled(!els.siteOverlayToggle.checked);
+});
+
+els.optExtensionEnabled.addEventListener("change", () => {
+  void updateSettings({ extensionEnabled: els.optExtensionEnabled.checked });
+});
+
+els.optSiteEnabled.addEventListener("change", () => {
+  void setSiteDisabled(!els.optSiteEnabled.checked);
+});
+
+els.optOverlayEnabled.addEventListener("change", () => {
+  void updateSettings({ overlayEnabled: els.optOverlayEnabled.checked });
+});
+
+els.optOverlayVideo.addEventListener("change", () => {
+  void updateSettings({ overlayVideo: els.optOverlayVideo.checked });
+});
+
+els.optOverlayAudio.addEventListener("change", () => {
+  void updateSettings({ overlayAudio: els.optOverlayAudio.checked });
+});
+
+els.optOverlayImages.addEventListener("change", () => {
+  void updateSettings({ overlayImages: els.optOverlayImages.checked });
+});
+
+els.optOverlayFeaturedImages.addEventListener("change", () => {
+  void updateSettings({ overlayFeaturedImages: els.optOverlayFeaturedImages.checked });
 });
 
 window.addEventListener("unload", () => {
@@ -739,5 +971,30 @@ window.addEventListener("unload", () => {
 });
 
 void (async () => {
-  await Promise.all([checkBackend(), initActiveTab()]);
+  await initActiveTab();
+  const [online] = await Promise.all([checkBackend(), loadSettingsFromBackground()]);
+  if (!activeTabUrl.startsWith("http://") && !activeTabUrl.startsWith("https://")) {
+    return;
+  }
+  // 1. Always restore cached media instantaneously when reopening popup.
+  try {
+    const cached = await chrome.runtime.sendMessage({
+      type: "GET_CACHED_INSPECT",
+      tabId: activeTabId,
+      pageUrl: activeTabUrl
+    });
+    if (cached && cached.ok && cached.data && ((cached.data.videos || []).length > 0 || (cached.images || []).length > 0)) {
+      lastVideos = cached.data.videos || [];
+      lastImages = Array.isArray(cached.images) ? cached.images : [];
+      currentFilter = lastVideos.length > 0 ? "all" : (lastImages.length > 0 ? "images" : "all");
+      renderMedia(cached.data.warning || "");
+      return;
+    }
+  } catch {
+    // Proceed to auto-detect below.
+  }
+  // 2. No cache yet: automatically detect videos, audio, playlists & images if extension & backend are active.
+  if (settings.extensionEnabled && online) {
+    void runInspect(activeTabUrl, { force: false });
+  }
 })();

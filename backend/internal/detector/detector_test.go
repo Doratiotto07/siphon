@@ -117,3 +117,32 @@ func TestFilterCandidatesRemovesSegmentsAndDupes(t *testing.T) {
 		t.Fatalf("unexpected candidates: %+v", got)
 	}
 }
+
+func TestStripByteRangeParamsAndDecodeStreamMeta(t *testing.T) {
+	chunk1 := "https://scontent.cdninstagram.com/v/video.mp4?_nc_ht=scontent&bytestart=0&byteend=742"
+	chunk2 := "https://scontent.cdninstagram.com/v/video.mp4?_nc_ht=scontent&bytestart=743&byteend=9999"
+	got := FilterCandidates([]Candidate{
+		{URL: chunk1, MimeType: "video/mp4"},
+		{URL: chunk2, MimeType: "video/mp4"},
+	})
+	if len(got) != 1 {
+		t.Fatalf("expected byte-range chunks to dedupe into 1 URL, got %d: %+v", len(got), got)
+	}
+	if got[0].URL != "https://scontent.cdninstagram.com/v/video.mp4?_nc_ht=scontent" {
+		t.Fatalf("expected stripped byte-range URL, got %q", got[0].URL)
+	}
+
+	// Base64 of {"vencode_tag":"dash_r2evevp9-r1gen2vp9_q90","xpv_asset_id":123456789,"bitrate":2500000}
+	videoEFG := "eyJ2ZW5jb2RlX3RhZyI6ImRhc2hfajJlcmV2cDktcjFnZW4ydnA5X3E5MCIsInhwdl9hc3NldF9pZCI6MTIzNDU2Nzg5LCJiaXRyYXRlIjoyNTAwMDAwfQ=="
+	vm := DecodeStreamMeta("https://scontent.cdninstagram.com/v/v.mp4?efg="+videoEFG, "video/mp4")
+	if !vm.HasVideo || vm.HasAudio || vm.AssetID != "123456789" || vm.Bitrate != 2500000 {
+		t.Fatalf("unexpected video meta: %+v", vm)
+	}
+
+	// Base64 of {"vencode_tag":"dash_ln_heaac_vbr3_audio","xpv_asset_id":123456789,"bitrate":96000}
+	audioEFG := "eyJ2ZW5jb2RlX3RhZyI6ImRhc2hfbG5faGVhYWNfdmJyM19hdWRpbyIsInhwdl9hc3NldF9pZCI6MTIzNDU2Nzg5LCJiaXRyYXRlIjo5NjAwMH0="
+	am := DecodeStreamMeta("https://scontent.cdninstagram.com/v/a.mp4?efg="+audioEFG, "video/mp4")
+	if am.HasVideo || !am.HasAudio || am.AssetID != "123456789" {
+		t.Fatalf("unexpected audio meta: %+v", am)
+	}
+}

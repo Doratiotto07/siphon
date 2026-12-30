@@ -15,6 +15,8 @@ type ProbeInfo struct {
 	Height      int
 	FPS         float64
 	DurationSec float64
+	HasVideo    bool
+	HasAudio    bool
 }
 
 type ffprobeOutput struct {
@@ -62,9 +64,19 @@ func ProbeMedia(ctx context.Context, ffprobeBin, mediaURL, referer, userAgent st
 		info.DurationSec = d
 	}
 	for _, st := range parsed.Streams {
+		if st.CodecType == "audio" {
+			info.HasAudio = true
+			if info.DurationSec == 0 {
+				if d, err := strconv.ParseFloat(st.Duration, 64); err == nil {
+					info.DurationSec = d
+				}
+			}
+			continue
+		}
 		if st.CodecType != "video" {
 			continue
 		}
+		info.HasVideo = true
 		if st.Height > info.Height {
 			info.Width = st.Width
 			info.Height = st.Height

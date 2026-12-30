@@ -6,20 +6,84 @@
   const MIN_HEIGHT = 120;
   const MIN_IMG_WIDTH = 180;
   const MIN_IMG_HEIGHT = 140;
-  const FEATURED_IMG_WIDTH = 320;
-  const FEATURED_IMG_HEIGHT = 280;
+  const MIN_IMG_VISIBLE_W = 140;
+  const MIN_IMG_VISIBLE_H = 110;
+  const FEATURED_IMG_WIDTH = 420;
+  const FEATURED_IMG_HEIGHT = 360;
   const MIN_IMG_NATURAL = 200;
-  const FEATURED_IMG_NATURAL = 380;
+  const FEATURED_IMG_NATURAL = 500;
   const MIN_AUDIO_WIDTH = 140;
   const MIN_AUDIO_HEIGHT = 24;
-  const INSET = 12;
+  const INSET = 10;
+  const EST_BTN_W = 136;
+  const EST_BTN_H = 30;
+  const SETTINGS_KEY = "siphon_settings";
+  const DEFAULT_SETTINGS = {
+    extensionEnabled: true,
+    disabledSites: [],
+    overlayEnabled: true,
+    overlayVideo: true,
+    overlayAudio: true,
+    overlayImages: true,
+    overlayFeaturedImages: false
+  };
 
-  const entries = new Map(); // element (video or img) -> { el, kind, host, button, shadow, wrap, panel, panelContent }
+  const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+  const MAX_THUMB_CACHE = 16;
+  const MAX_PREVIEW_CACHE = 12;
+  let settings = { ...DEFAULT_SETTINGS };
+  const entries = new Map(); // element -> { el, kind, host, button, shadow, wrap, panel, panelContent }
+  const inspectCache = new Map(); // pageUrl -> { data, cachedAt }
+  const thumbCache = new Map(); // thumbPath -> { dataUrl, cachedAt }
+  const imgPreviewCache = new Map(); // url -> { dataUrl, cachedAt }
+  const prefetchedUrls = new Set();
+  let prefetchTimer = null;
   let openEntry = null;
   let hoveredImage = null;
   let activePolls = new Map();
   let lastUrl = window.location.href;
   let rafPending = false;
+
+  function setBoundedMap(map, key, value, maxSize) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > maxSize) {
+      const oldestKey = map.keys().next().value;
+      map.delete(oldestKey);
+    }
+  }
+
+  function pruneLocalCaches() {
+    const now = Date.now();
+    for (const [k, v] of Array.from(inspectCache.entries())) {
+      if (!v || now - (v.cachedAt || 0) > CACHE_TTL_MS) {
+        inspectCache.delete(k);
+        prefetchedUrls.delete(k);
+      }
+    }
+    for (const [k, v] of Array.from(thumbCache.entries())) {
+      if (!v || now - (v.cachedAt || 0) > CACHE_TTL_MS) {
+        thumbCache.delete(k);
+      }
+    }
+    for (const [k, v] of Array.from(imgPreviewCache.entries())) {
+      if (!v || now - (v.cachedAt || 0) > CACHE_TTL_MS) {
+        imgPreviewCache.delete(k);
+      }
+    }
+  }
+
+  setInterval(pruneLocalCaches, CACHE_TTL_MS);
+
+  function normUrl(raw) {
+    try {
+      const p = new URL(String(raw || window.location.href));
+      p.hash = "";
+      return p.toString();
+    } catch {
+      return String(raw || window.location.href);
+    }
+  }
 
   const OVERLAY_CSS = `
     :host {
@@ -39,24 +103,26 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      height: 32px;
-      padding: 0 11px 0 9px;
+      height: 28px;
+      padding: 0 10px 0 7px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      background: rgba(20, 22, 26, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(15, 17, 21, 0.92);
       color: #f3f4f6;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       line-height: 1;
       cursor: pointer;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
-      backdrop-filter: blur(6px);
-      transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
     }
     .vg-trigger:hover {
       background: #f97316;
       border-color: #f97316;
       color: #111317;
+    }
+    .vg-trigger:active {
+      transform: scale(0.97);
     }
     .vg-trigger:focus-visible {
       outline: 2px solid #f97316;
@@ -76,11 +142,11 @@
       max-width: calc(100vw - 24px);
       max-height: min(520px, calc(100vh - 24px));
       overflow-y: auto;
-      border-radius: 12px;
-      border: 1px solid #2c333e;
-      background: #14161a;
+      border-radius: 10px;
+      border: 1px solid #262d38;
+      background: #0f1115;
       color: #f3f4f6;
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
       padding: 12px;
       font-size: 12.5px;
       line-height: 1.4;
@@ -92,7 +158,7 @@
       gap: 8px;
       padding-bottom: 9px;
       margin-bottom: 10px;
-      border-bottom: 1px solid #2c333e;
+      border-bottom: 1px solid #262d38;
     }
     .vg-panel-title {
       font-size: 13px;
@@ -105,15 +171,15 @@
     .vg-head-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
     .vg-icon-btn {
       width: 26px;
       height: 26px;
-      border-radius: 6px;
-      border: 1px solid #2c333e;
-      background: #1c2026;
-      color: #d1d5db;
+      border-radius: 7px;
+      border: 1px solid #262d38;
+      background: #161a20;
+      color: #b4becc;
       font-size: 13px;
       font-weight: 600;
       display: inline-flex;
@@ -121,25 +187,44 @@
       justify-content: center;
       cursor: pointer;
     }
-    .vg-icon-btn:hover {
-      background: #282f3a;
-      color: #f9fafb;
+    .vg-mute-btn {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid #262d38;
+      background: #161a20;
+      color: #b4becc;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
     }
-    .vg-icon-btn:focus-visible {
+    .vg-mute-btn:hover {
+      background: #222832;
+      border-color: #374151;
+      color: #f3f4f6;
+    }
+    .vg-icon-btn:hover {
+      background: #222832;
+      border-color: #374151;
+      color: #f3f4f6;
+    }
+    .vg-icon-btn:focus-visible,
+    .vg-mute-btn:focus-visible {
       outline: 2px solid #f97316;
       outline-offset: 2px;
     }
     .vg-state {
       padding: 14px 10px;
-      border-radius: 8px;
-      border: 1px solid #2c333e;
-      background: #1c2026;
+      border-radius: 7px;
+      border: 1px solid #262d38;
+      background: #161a20;
       text-align: center;
-      color: #b0b9c6;
+      color: #b4becc;
       font-size: 12px;
     }
     .vg-state-err {
-      border-color: rgba(239, 68, 68, 0.45);
+      border-color: rgba(239, 68, 68, 0.42);
       background: rgba(239, 68, 68, 0.14);
       color: #fecaca;
     }
@@ -154,20 +239,21 @@
       gap: 10px;
     }
     .vg-card {
-      border: 1px solid #2c333e;
+      border: 1px solid #262d38;
       border-radius: 10px;
-      background: #1c2026;
+      background: #161a20;
       overflow: hidden;
     }
     .vg-thumb-wrap {
       position: relative;
       width: 100%;
       aspect-ratio: 16 / 9;
-      background: #0d0f12;
+      background: #090b0e;
+      border-bottom: 1px solid #262d38;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #8490a0;
+      color: #7f8b9c;
       font-size: 11.5px;
       overflow: hidden;
     }
@@ -185,8 +271,8 @@
       top: 7px;
       left: 7px;
       padding: 2px 6px;
-      border-radius: 4px;
-      background: rgba(17, 19, 23, 0.9);
+      border-radius: 7px;
+      background: rgba(15, 17, 21, 0.9);
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #f9fafb;
       font-size: 10.5px;
@@ -201,15 +287,15 @@
       right: 7px;
       bottom: 7px;
       padding: 2px 5px;
-      border-radius: 4px;
-      background: rgba(17, 19, 23, 0.9);
+      border-radius: 7px;
+      background: rgba(15, 17, 21, 0.9);
       color: #f3f4f6;
       font-size: 10.5px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
     }
     .vg-card-body {
-      padding: 9px 10px 10px;
+      padding: 10px 10px 11px;
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -226,7 +312,7 @@
     }
     .vg-meta {
       font-size: 11px;
-      color: #b0b9c6;
+      color: #b4becc;
     }
     .vg-note {
       margin: 0;
@@ -237,16 +323,16 @@
       display: block;
       font-size: 11px;
       font-weight: 600;
-      color: #b0b9c6;
+      color: #b4becc;
       margin-bottom: 3px;
     }
     .vg-select {
       width: 100%;
       height: 32px;
       padding: 0 8px;
-      border-radius: 6px;
-      border: 1px solid #384150;
-      background: #14161a;
+      border-radius: 7px;
+      border: 1px solid #262d38;
+      background: #0f1115;
       color: #f3f4f6;
       font-size: 12px;
       cursor: pointer;
@@ -264,7 +350,7 @@
       height: 33px;
       padding: 0 11px;
       border: 1px solid transparent;
-      border-radius: 6px;
+      border-radius: 7px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -272,7 +358,7 @@
     }
     .vg-btn:disabled {
       cursor: not-allowed;
-      opacity: 0.55;
+      opacity: 0.52;
     }
     .vg-btn:focus-visible {
       outline: 2px solid #f97316;
@@ -287,21 +373,21 @@
     }
     .vg-btn-secondary {
       flex: 0 0 auto;
-      background: #232830;
-      border-color: #384150;
+      background: #1c2129;
+      border-color: #374151;
       color: #f3f4f6;
     }
     .vg-btn-secondary:hover:not(:disabled) {
-      border-color: #556173;
+      background: #222832;
     }
     .vg-btn-cancel {
       flex: 0 0 auto;
-      background: rgba(239, 68, 68, 0.16);
+      background: rgba(239, 68, 68, 0.14);
       border-color: rgba(239, 68, 68, 0.42);
       color: #fca5a5;
     }
     .vg-btn-cancel:hover:not(:disabled) {
-      background: rgba(239, 68, 68, 0.26);
+      background: rgba(239, 68, 68, 0.24);
     }
     .vg-progress {
       display: flex;
@@ -312,7 +398,7 @@
       width: 100%;
       height: 5px;
       border-radius: 999px;
-      background: #2b313c;
+      background: #222832;
       overflow: hidden;
     }
     .vg-fill {
@@ -325,7 +411,7 @@
       display: flex;
       justify-content: space-between;
       font-size: 10.5px;
-      color: #b0b9c6;
+      color: #b4becc;
       font-variant-numeric: tabular-nums;
     }
     @media (prefers-reduced-motion: reduce) {
@@ -366,9 +452,38 @@
     return "Video direto";
   }
 
+  function findPostPermalink(el) {
+    const cur = window.location.href;
+    try {
+      const parsed = new URL(cur);
+      const host = parsed.hostname.toLowerCase();
+      const isIG = host === "instagram.com" || host.endsWith(".instagram.com");
+      if (isIG && /^\/(reel|reels|p|tv)\/[^/]+/i.test(parsed.pathname)) {
+        return cur;
+      }
+      if (isIG && el) {
+        let node = el;
+        for (let i = 0; i < 10 && node && node !== document.body; i++) {
+          const link = node.querySelector && node.querySelector('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"], a[href*="/tv/"]');
+          if (link) {
+            const href = link.getAttribute("href") || "";
+            if (/\/(reel|reels|p|tv)\/[^/?#]+/i.test(href)) {
+              return new URL(href, window.location.origin).href;
+            }
+          }
+          node = node.parentElement;
+        }
+      }
+    } catch {
+      // Fallback to current URL.
+    }
+    return cur;
+  }
+
   function collectCandidates(clickedEl) {
     const pageTitle = (metaContent('meta[property="og:title"]') || document.title || "").trim();
     const ogImage = absoluteUrl(metaContent('meta[property="og:image"]'));
+    const targetPageUrl = findPostPermalink(clickedEl);
     const candidates = [];
     const seen = new Set();
 
@@ -388,7 +503,7 @@
       }
       if (hasDRM && urls.length === 0) {
         candidates.push({
-          url: window.location.href,
+          url: targetPageUrl,
           title: pageTitle || "Midia protegida",
           poster,
           width,
@@ -423,7 +538,7 @@
     }
 
     return {
-      page_url: window.location.href,
+      page_url: targetPageUrl,
       page_title: pageTitle,
       referer: window.location.href,
       user_agent: navigator.userAgent,
@@ -469,63 +584,151 @@
     return parsed.toString();
   }
 
-  function isImageEligible(img) {
-    if (!img || !img.isConnected) return false;
-    const natW = img.naturalWidth || 0;
-    const natH = img.naturalHeight || 0;
-    if (natW < MIN_IMG_NATURAL || natH < 120) return false;
-    const url = absoluteUrl(img.currentSrc || img.getAttribute("src"));
-    if (!url) return false;
-    const style = window.getComputedStyle(img);
-    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
-      return false;
-    }
-    const rect = img.getBoundingClientRect();
-    if (rect.width < MIN_IMG_WIDTH || rect.height < MIN_IMG_HEIGHT) return false;
-    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+  function currentHostname() {
+    return String(window.location.hostname || "").toLowerCase();
+  }
+
+  function isOverlayAllowed() {
+    if (!settings.extensionEnabled || !settings.overlayEnabled) return false;
+    const host = currentHostname();
+    if (host && Array.isArray(settings.disabledSites) && settings.disabledSites.includes(host)) {
       return false;
     }
     return true;
+  }
+
+  function getVisibleRect(el) {
+    if (!el || !el.isConnected) return null;
+    const base = el.getBoundingClientRect();
+    let left = Math.max(0, base.left);
+    let top = Math.max(0, base.top);
+    let right = Math.min(window.innerWidth, base.right);
+    let bottom = Math.min(window.innerHeight, base.bottom);
+
+    let parent = el.parentElement;
+    let depth = 0;
+    while (parent && parent !== document.body && parent !== document.documentElement && depth < 12) {
+      const style = window.getComputedStyle(parent);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.05) {
+        return null;
+      }
+      if (parent.getAttribute("aria-hidden") === "true") {
+        return null;
+      }
+      const ox = style.overflowX;
+      const oy = style.overflowY;
+      const clipsX = ox === "hidden" || ox === "clip" || ox === "auto" || ox === "scroll";
+      const clipsY = oy === "hidden" || oy === "clip" || oy === "auto" || oy === "scroll";
+      if (clipsX || clipsY) {
+        const pr = parent.getBoundingClientRect();
+        if (clipsX) {
+          left = Math.max(left, pr.left);
+          right = Math.min(right, pr.right);
+        }
+        if (clipsY) {
+          top = Math.max(top, pr.top);
+          bottom = Math.min(bottom, pr.bottom);
+        }
+      }
+      parent = parent.parentElement;
+      depth++;
+    }
+
+    const width = right - left;
+    const height = bottom - top;
+    if (width <= 0 || height <= 0) return null;
+    return { left, top, right, bottom, width, height, raw: base };
+  }
+
+  function isOnTopAtPoint(el, x, y) {
+    if (!document.elementsFromPoint) return true;
+    const clampedX = Math.max(0, Math.min(window.innerWidth - 1, x));
+    const clampedY = Math.max(0, Math.min(window.innerHeight - 1, y));
+    const stack = document.elementsFromPoint(clampedX, clampedY);
+    for (const node of stack) {
+      if (node.hasAttribute && node.hasAttribute("data-videograb-overlay")) continue;
+      if (node === el || el.contains(node)) return true;
+      // Ignore transparent click-capture wrappers sitting directly over the image/video
+      const st = window.getComputedStyle(node);
+      if (parseFloat(st.opacity || "1") <= 0.05 || st.pointerEvents === "none") continue;
+      if (node.tagName === "IMG" || node.tagName === "VIDEO" || node.tagName === "AUDIO") {
+        return false;
+      }
+      // An opaque sibling element covers the media
+      const bg = st.backgroundColor;
+      if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") {
+        const m = bg.match(/rgba?\([^,]+,[^,]+,[^,]+,?\s*([0-9.]*)\)/);
+        if (!m || m[1] === "" || parseFloat(m[1]) > 0.75) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function getImageVisibleRect(img) {
+    if (!img || !img.isConnected) return null;
+    if (img.getAttribute("aria-hidden") === "true") return null;
+    const natW = img.naturalWidth || 0;
+    const natH = img.naturalHeight || 0;
+    if (natW < MIN_IMG_NATURAL || natH < 120) return null;
+    const url = absoluteUrl(img.currentSrc || img.getAttribute("src"));
+    if (!url) return null;
+    const style = window.getComputedStyle(img);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.05) {
+      return null;
+    }
+    const vis = getVisibleRect(img);
+    if (!vis) return null;
+    if (vis.raw.width < MIN_IMG_WIDTH || vis.raw.height < MIN_IMG_HEIGHT) return null;
+    if (vis.width < MIN_IMG_VISIBLE_W || vis.height < MIN_IMG_VISIBLE_H) return null;
+    const visCenterX = vis.left + vis.width / 2;
+    const visCenterY = vis.top + vis.height / 2;
+    if (!isOnTopAtPoint(img, visCenterX, visCenterY)) return null;
+    return vis;
+  }
+
+  function isImageEligible(img) {
+    return Boolean(getImageVisibleRect(img));
   }
 
   function isFeaturedImage(img) {
-    if (!isImageEligible(img)) return false;
-    const rect = img.getBoundingClientRect();
+    if (!settings.overlayFeaturedImages) return false;
+    const vis = getImageVisibleRect(img);
+    if (!vis) return false;
     const natW = img.naturalWidth || 0;
     const natH = img.naturalHeight || 0;
-    if (window.location.pathname.includes("/pin/") && rect.width >= 260 && rect.height >= 220) {
+    if (window.location.pathname.includes("/pin/") && vis.width >= 260 && vis.height >= 220) {
       return true;
     }
-    return rect.width >= FEATURED_IMG_WIDTH && rect.height >= FEATURED_IMG_HEIGHT && natW >= FEATURED_IMG_NATURAL && natH >= 240;
+    return vis.width >= FEATURED_IMG_WIDTH && vis.height >= FEATURED_IMG_HEIGHT && natW >= FEATURED_IMG_NATURAL && natH >= 320;
   }
 
-  function isAudioEligible(audio) {
-    if (!audio || !audio.isConnected) return false;
-    if (!audio.hasAttribute("controls")) return false;
+  function getAudioVisibleRect(audio) {
+    if (!audio || !audio.isConnected) return null;
+    if (!audio.hasAttribute("controls")) return null;
     const style = window.getComputedStyle(audio);
-    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
-      return false;
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.05) {
+      return null;
     }
-    const rect = audio.getBoundingClientRect();
-    if (rect.width < MIN_AUDIO_WIDTH || rect.height < MIN_AUDIO_HEIGHT) return false;
-    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
-      return false;
-    }
-    return true;
+    const vis = getVisibleRect(audio);
+    if (!vis) return null;
+    if (vis.raw.width < MIN_AUDIO_WIDTH || vis.raw.height < MIN_AUDIO_HEIGHT) return null;
+    if (vis.width < MIN_AUDIO_WIDTH || vis.height < MIN_AUDIO_HEIGHT) return null;
+    return vis;
   }
 
-  function isVideoEligible(video) {
-    if (!video || !video.isConnected) return false;
+  function getVideoVisibleRect(video) {
+    if (!video || !video.isConnected) return null;
     const style = window.getComputedStyle(video);
-    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
-      return false;
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.05) {
+      return null;
     }
-    const rect = video.getBoundingClientRect();
-    if (rect.width < MIN_WIDTH || rect.height < MIN_HEIGHT) return false;
-    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
-      return false;
-    }
-    return true;
+    const vis = getVisibleRect(video);
+    if (!vis) return null;
+    if (vis.raw.width < MIN_WIDTH || vis.raw.height < MIN_HEIGHT) return null;
+    if (vis.width < 160 || vis.height < 100) return null;
+    return vis;
   }
 
   function createPanel(entry) {
@@ -543,6 +746,24 @@
 
     const actions = document.createElement("div");
     actions.className = "vg-head-actions";
+
+    const host = currentHostname();
+    if (host) {
+      const muteBtn = document.createElement("button");
+      muteBtn.type = "button";
+      muteBtn.className = "vg-mute-btn";
+      muteBtn.title = `Desativar botoes em ${host}`;
+      muteBtn.textContent = "Ocultar neste site";
+      muteBtn.addEventListener("click", async () => {
+        await sendMessage({ type: "DISABLE_SITE", host, disabled: true });
+        settings = {
+          ...settings,
+          disabledSites: Array.from(new Set([...(settings.disabledSites || []), host]))
+        };
+        clearAllEntries();
+      });
+      actions.appendChild(muteBtn);
+    }
 
     const refreshBtn = document.createElement("button");
     refreshBtn.type = "button";
@@ -570,9 +791,9 @@
     closeBtn.addEventListener("click", () => closePanel());
     refreshBtn.addEventListener("click", () => {
       if (entry.kind === "image") {
-        void loadImageForEntry(entry, content);
+        void loadImageForEntry(entry, content, true);
       } else {
-        void loadVideosForEntry(entry, content);
+        void loadVideosForEntry(entry, content, true);
       }
     });
 
@@ -581,9 +802,9 @@
     entry.shadow.appendChild(panel);
     positionPanel(entry);
     if (entry.kind === "image") {
-      void loadImageForEntry(entry, content);
+      void loadImageForEntry(entry, content, false);
     } else {
-      void loadVideosForEntry(entry, content);
+      void loadVideosForEntry(entry, content, false);
     }
   }
 
@@ -631,7 +852,7 @@
     });
   }
 
-  async function loadImageForEntry(entry, container) {
+  async function loadImageForEntry(entry, container, forceRefresh = false) {
     const imgEl = entry.el;
     const fallbackUrl = pickBestSrcset(imgEl) || absoluteUrl(imgEl.currentSrc || imgEl.getAttribute("src"));
     const upgradedUrl = upgradePinterestUrl(fallbackUrl);
@@ -653,20 +874,36 @@
     badge.textContent = natW > 0 && natH > 0 ? `${natW}x${natH}` : "Imagem";
     thumbWrap.appendChild(badge);
 
-    sendMessage({ type: "API_IMAGE_PREVIEW", url: fallbackUrl }).then((res) => {
-      if (!thumbWrap.isConnected) return;
-      if (res.ok && res.dataUrl) {
-        thumbWrap.textContent = "";
-        const preview = document.createElement("img");
-        preview.className = "vg-thumb-img vg-thumb-img-contain";
-        preview.src = res.dataUrl;
-        preview.alt = title;
-        thumbWrap.append(preview, badge);
-      } else {
-        thumbWrap.textContent = "Sem previa";
-        thumbWrap.appendChild(badge);
-      }
-    });
+    const cachedPreviewEntry = !forceRefresh ? imgPreviewCache.get(fallbackUrl) : null;
+    const cachedPreview = cachedPreviewEntry && (Date.now() - cachedPreviewEntry.cachedAt <= CACHE_TTL_MS)
+      ? cachedPreviewEntry.dataUrl
+      : "";
+    if (cachedPreview) {
+      thumbWrap.textContent = "";
+      const preview = document.createElement("img");
+      preview.className = "vg-thumb-img vg-thumb-img-contain";
+      preview.src = cachedPreview;
+      preview.alt = title;
+      thumbWrap.append(preview, badge);
+    } else {
+      sendMessage({ type: "API_IMAGE_PREVIEW", url: fallbackUrl }).then((res) => {
+        if (res.ok && res.dataUrl) {
+          setBoundedMap(imgPreviewCache, fallbackUrl, { dataUrl: res.dataUrl, cachedAt: Date.now() }, MAX_PREVIEW_CACHE);
+        }
+        if (!thumbWrap.isConnected) return;
+        if (res.ok && res.dataUrl) {
+          thumbWrap.textContent = "";
+          const preview = document.createElement("img");
+          preview.className = "vg-thumb-img vg-thumb-img-contain";
+          preview.src = res.dataUrl;
+          preview.alt = title;
+          thumbWrap.append(preview, badge);
+        } else {
+          thumbWrap.textContent = "Sem previa";
+          thumbWrap.appendChild(badge);
+        }
+      });
+    }
 
     const body = document.createElement("div");
     body.className = "vg-card-body";
@@ -747,7 +984,58 @@
     container.appendChild(card);
   }
 
-  async function loadVideosForEntry(entry, container) {
+  function renderVideosInContainer(container, data) {
+    const videos = (data && Array.isArray(data.videos)) ? data.videos : [];
+    if (videos.length === 0) {
+      const msg = (data && data.warning) || "Nenhum video detectado ainda. De play no video e clique em recarregar.";
+      container.innerHTML = `<div class="vg-state">${escapeHtml(msg)}</div>`;
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "vg-list";
+    for (const v of videos) {
+      list.appendChild(createVideoCard(v));
+    }
+    container.innerHTML = "";
+    container.appendChild(list);
+  }
+
+  function prewarmThumbs(data) {
+    const videos = (data && Array.isArray(data.videos)) ? data.videos : [];
+    for (const v of videos) {
+      if (!v.thumbnail_url) continue;
+      const existing = thumbCache.get(v.thumbnail_url);
+      if (existing && Date.now() - existing.cachedAt <= CACHE_TTL_MS) continue;
+      sendMessage({ type: "API_THUMB", thumbPath: v.thumbnail_url }).then((res) => {
+        if (res.ok && res.dataUrl) {
+          setBoundedMap(thumbCache, v.thumbnail_url, { dataUrl: res.dataUrl, cachedAt: Date.now() }, MAX_THUMB_CACHE);
+        }
+      });
+    }
+  }
+
+  async function loadVideosForEntry(entry, container, forceRefresh = false) {
+    pruneLocalCaches();
+    const payload = collectCandidates(entry.el);
+    const cacheKey = normUrl(payload.page_url);
+
+    // 1. Instant local memory cache (0ms when reopening panel on same page).
+    if (!forceRefresh && inspectCache.has(cacheKey)) {
+      renderVideosInContainer(container, inspectCache.get(cacheKey).data);
+      return;
+    }
+
+    // 2. Instant session cache in service worker (shared with popup & prefetch).
+    if (!forceRefresh) {
+      const cached = await sendMessage({ type: "GET_CACHED_INSPECT", pageUrl: cacheKey });
+      if (cached && cached.ok && cached.data && Array.isArray(cached.data.videos) && cached.data.videos.length > 0) {
+        inspectCache.set(cacheKey, { data: cached.data, cachedAt: Date.now() });
+        prewarmThumbs(cached.data);
+        renderVideosInContainer(container, cached.data);
+        return;
+      }
+    }
+
     container.innerHTML = `<div class="vg-state" role="status">Identificando videos e qualidades disponiveis...</div>`;
 
     const health = await sendMessage({ type: "API_HEALTH" });
@@ -756,27 +1044,43 @@
       return;
     }
 
-    const payload = collectCandidates(entry.el);
-    const res = await sendMessage({ type: "API_INSPECT", payload });
+    const res = await sendMessage({ type: "API_INSPECT", payload, force: Boolean(forceRefresh) });
     if (!res.ok) {
       container.innerHTML = `<div class="vg-state vg-state-err" role="alert">${escapeHtml(res.error || "Erro ao inspecionar pagina.")}</div>`;
       return;
     }
 
-    const videos = (res.data && Array.isArray(res.data.videos)) ? res.data.videos : [];
-    if (videos.length === 0) {
-      const msg = (res.data && res.data.warning) || "Nenhum video detectado ainda. De play no video e clique em recarregar.";
-      container.innerHTML = `<div class="vg-state">${escapeHtml(msg)}</div>`;
-      return;
+    if (res.data && Array.isArray(res.data.videos) && res.data.videos.length > 0) {
+      inspectCache.set(cacheKey, { data: res.data, cachedAt: Date.now() });
+      prewarmThumbs(res.data);
     }
+    renderVideosInContainer(container, res.data);
+  }
 
-    const list = document.createElement("div");
-    list.className = "vg-list";
-    for (const v of videos) {
-      list.appendChild(createVideoCard(v));
-    }
-    container.innerHTML = "";
-    container.appendChild(list);
+  function scheduleBackgroundPrefetch(el) {
+    if (!settings.extensionEnabled || !el) return;
+    const payload = collectCandidates(el);
+    const cacheKey = normUrl(payload.page_url);
+    if (!cacheKey || prefetchedUrls.has(cacheKey) || inspectCache.has(cacheKey)) return;
+    if (prefetchTimer) clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(async () => {
+      prefetchTimer = null;
+      if (!settings.extensionEnabled || prefetchedUrls.has(cacheKey)) return;
+      prefetchedUrls.add(cacheKey);
+      const cached = await sendMessage({ type: "GET_CACHED_INSPECT", pageUrl: cacheKey });
+      if (cached && cached.ok && cached.data && Array.isArray(cached.data.videos) && cached.data.videos.length > 0) {
+        inspectCache.set(cacheKey, { data: cached.data, cachedAt: Date.now() });
+        prewarmThumbs(cached.data);
+        return;
+      }
+      const res = await sendMessage({ type: "API_INSPECT", payload: collectCandidates(el), force: false });
+      if (res && res.ok && res.data && Array.isArray(res.data.videos) && res.data.videos.length > 0) {
+        inspectCache.set(cacheKey, { data: res.data, cachedAt: Date.now() });
+        prewarmThumbs(res.data);
+      } else {
+        prefetchedUrls.delete(cacheKey);
+      }
+    }, 550);
   }
 
   function createVideoCard(video) {
@@ -787,8 +1091,22 @@
     thumbWrap.className = "vg-thumb-wrap";
     thumbWrap.textContent = "Carregando miniatura...";
 
-    if (video.thumbnail_url) {
+    const cachedThumbEntry = video.thumbnail_url ? thumbCache.get(video.thumbnail_url) : null;
+    const cachedThumbUrl = cachedThumbEntry && (Date.now() - cachedThumbEntry.cachedAt <= CACHE_TTL_MS)
+      ? cachedThumbEntry.dataUrl
+      : "";
+    if (cachedThumbUrl) {
+      thumbWrap.textContent = "";
+      const img = document.createElement("img");
+      img.className = "vg-thumb-img";
+      img.src = cachedThumbUrl;
+      img.alt = video.title || "Miniatura do video";
+      thumbWrap.prepend(img);
+    } else if (video.thumbnail_url) {
       sendMessage({ type: "API_THUMB", thumbPath: video.thumbnail_url }).then((res) => {
+        if (res.ok && res.dataUrl) {
+          setBoundedMap(thumbCache, video.thumbnail_url, { dataUrl: res.dataUrl, cachedAt: Date.now() }, MAX_THUMB_CACHE);
+        }
         if (!thumbWrap.isConnected) return;
         if (res.ok && res.dataUrl) {
           thumbWrap.textContent = "";
@@ -979,6 +1297,12 @@
         audio_bitrate: brSelect.value || "0"
       });
       if (!start.ok || !start.data || !start.data.id) {
+        if (start.error && start.error.toLowerCase().includes("not found")) {
+          const k = normUrl(findPostPermalink(null));
+          inspectCache.delete(k);
+          prefetchedUrls.delete(k);
+          void sendMessage({ type: "CLEAR_INSPECT_CACHE", pageUrl: k });
+        }
         stageSpan.textContent = "Erro";
         statsSpan.textContent = start.error || "Falha ao iniciar";
         dlBtn.disabled = false;
@@ -1163,83 +1487,156 @@
     entries.delete(el);
   }
 
+  function clearAllEntries() {
+    closePanel();
+    hoveredImage = null;
+    for (const entry of Array.from(entries.values())) {
+      entry.host.remove();
+    }
+    entries.clear();
+  }
+
+  function hasButtonCollision(box, placedBoxes) {
+    for (const other of placedBoxes) {
+      const overlapX = box.left < other.right + 6 && box.right + 6 > other.left;
+      const overlapY = box.top < other.bottom + 6 && box.bottom + 6 > other.top;
+      if (overlapX && overlapY) return true;
+    }
+    return false;
+  }
+
   function syncOverlays() {
     rafPending = false;
-    if (window.location.href !== lastUrl) {
+    if (normUrl(window.location.href) !== normUrl(lastUrl)) {
       lastUrl = window.location.href;
       hoveredImage = null;
       closePanel();
     }
 
-    const videos = new Set(document.querySelectorAll("video"));
-    const audios = new Set(document.querySelectorAll("audio"));
+    if (!isOverlayAllowed()) {
+      clearAllEntries();
+      return;
+    }
+
+    const videos = settings.overlayVideo ? Array.from(document.querySelectorAll("video")) : [];
+    const audios = settings.overlayAudio ? Array.from(document.querySelectorAll("audio")) : [];
     const activeImages = new Set();
 
-    // Featured/large images (such as Pinterest pin detail pages) always show the download button.
-    for (const img of Array.from(document.querySelectorAll("img"))) {
-      if (isFeaturedImage(img)) {
-        activeImages.add(img);
-      }
-    }
-    if (hoveredImage && hoveredImage.isConnected && isImageEligible(hoveredImage)) {
+    // Only keep an image button on hover (unless user explicitly opted into featured images).
+    if (settings.overlayImages && hoveredImage && hoveredImage.isConnected && isImageEligible(hoveredImage)) {
       activeImages.add(hoveredImage);
+    } else if (settings.overlayFeaturedImages) {
+      // Strictly pick at most 1 largest featured image so feeds never get spammed.
+      let bestImg = null;
+      let bestArea = 0;
+      for (const img of Array.from(document.querySelectorAll("img"))) {
+        if (!isFeaturedImage(img)) continue;
+        const vis = getImageVisibleRect(img);
+        if (!vis) continue;
+        const area = vis.width * vis.height;
+        if (area > bestArea) {
+          bestArea = area;
+          bestImg = img;
+        }
+      }
+      if (bestImg) activeImages.add(bestImg);
     }
-    if (openEntry && openEntry.kind === "image" && openEntry.el.isConnected) {
+
+    if (openEntry && openEntry.kind === "image" && openEntry.el.isConnected && settings.overlayImages) {
       activeImages.add(openEntry.el);
     }
 
+    const videoSet = new Set(videos);
+    const audioSet = new Set(audios);
     for (const [el, entry] of Array.from(entries.entries())) {
-      if (entry.kind === "video" && !videos.has(el)) {
+      if (entry.kind === "video" && !videoSet.has(el)) {
         removeEntry(el);
-      } else if (entry.kind === "audio" && !audios.has(el)) {
+      } else if (entry.kind === "audio" && !audioSet.has(el)) {
         removeEntry(el);
       } else if (entry.kind === "image" && !activeImages.has(el)) {
         removeEntry(el);
       }
     }
 
+    const placedBoxes = [];
+    let firstMediaEl = null;
+
     for (const v of videos) {
-      if (!isVideoEligible(v)) {
-        const existing = entries.get(v);
-        if (existing) {
-          existing.wrap.style.display = "none";
-          if (openEntry === existing) closePanel();
-        }
+      const vis = getVideoVisibleRect(v);
+      if (!vis) {
+        removeEntry(v);
         continue;
       }
-      placeEntry(ensureEntry(v, "video"), v);
+      if (!firstMediaEl) firstMediaEl = v;
+      placeEntry(v, "video", vis, placedBoxes);
     }
 
     for (const a of audios) {
-      if (!isAudioEligible(a)) {
-        const existing = entries.get(a);
-        if (existing) {
-          existing.wrap.style.display = "none";
-          if (openEntry === existing) closePanel();
-        }
+      const vis = getAudioVisibleRect(a);
+      if (!vis) {
+        removeEntry(a);
         continue;
       }
-      placeEntry(ensureEntry(a, "audio"), a);
+      if (!firstMediaEl) firstMediaEl = a;
+      placeEntry(a, "audio", vis, placedBoxes);
+    }
+
+    if (firstMediaEl) {
+      scheduleBackgroundPrefetch(firstMediaEl);
     }
 
     for (const img of activeImages) {
-      placeEntry(ensureEntry(img, "image"), img);
+      const vis = getImageVisibleRect(img);
+      if (!vis) {
+        if (!openEntry || openEntry.el !== img) {
+          removeEntry(img);
+        }
+        continue;
+      }
+      placeEntry(img, "image", vis, placedBoxes);
     }
   }
 
-  function placeEntry(entry, el) {
-    const rect = el.getBoundingClientRect();
+  function placeEntry(el, kind, visRect, placedBoxes) {
+    // Anchor strictly inside the clipped visible rectangle of the media element.
+    const top = Math.round(visRect.top + INSET);
+    const rightEdge = Math.round(visRect.right - INSET);
+    const leftEdge = rightEdge - EST_BTN_W;
+    const rightCss = Math.max(8, window.innerWidth - rightEdge);
+
+    // Ensure the button fits within the visible media box and never floats off in empty space.
+    if (leftEdge < visRect.left - 8 || top + EST_BTN_H > visRect.bottom + 8) {
+      if (!openEntry || openEntry.el !== el) {
+        removeEntry(el);
+      }
+      return;
+    }
+
+    const btnBox = { left: leftEdge, top, right: rightEdge, bottom: top + EST_BTN_H };
+    if ((!openEntry || openEntry.el !== el) && hasButtonCollision(btnBox, placedBoxes)) {
+      removeEntry(el);
+      return;
+    }
+
+    const entry = ensureEntry(el, kind);
     entry.wrap.style.display = "block";
-    const right = Math.max(INSET, window.innerWidth - rect.right + INSET);
-    const top = Math.max(INSET, rect.top + INSET);
-    entry.wrap.style.top = `${Math.round(top)}px`;
-    entry.wrap.style.right = `${Math.round(right)}px`;
+    entry.wrap.style.top = `${top}px`;
+    entry.wrap.style.right = `${rightCss}px`;
+    placedBoxes.push(btnBox);
+
     if (openEntry === entry && entry.panel) {
       positionPanel(entry);
     }
   }
 
   document.addEventListener("pointermove", (e) => {
+    if (!isOverlayAllowed() || !settings.overlayImages) {
+      if (hoveredImage) {
+        hoveredImage = null;
+        scheduleSync();
+      }
+      return;
+    }
     const target = e.target;
     if (openEntry && e.composedPath && e.composedPath().includes(openEntry.host)) {
       return;
@@ -1251,14 +1648,16 @@
       const stack = document.elementsFromPoint(e.clientX, e.clientY);
       for (const el of stack) {
         if (el.hasAttribute && el.hasAttribute("data-videograb-overlay")) return;
-        if (el.tagName === "IMG" && isImageEligible(el)) {
+        if (el.tagName === "IMG" && getImageVisibleRect(el)) {
           foundImg = el;
           break;
         }
       }
     }
-    if (foundImg && !isImageEligible(foundImg)) {
-      foundImg = null;
+    if (foundImg) {
+      const vis = getImageVisibleRect(foundImg);
+      const inside = vis && e.clientX >= vis.left && e.clientX <= vis.right && e.clientY >= vis.top && e.clientY <= vis.bottom;
+      if (!inside) foundImg = null;
     }
     if (foundImg !== hoveredImage) {
       hoveredImage = foundImg;
@@ -1290,6 +1689,26 @@
   const observer = new MutationObserver(scheduleSync);
   observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "class", "style"] });
 
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes) => {
+      if (changes[SETTINGS_KEY]) {
+        const next = changes[SETTINGS_KEY].newValue;
+        settings = { ...DEFAULT_SETTINGS, ...(next && typeof next === "object" ? next : {}) };
+        if (!isOverlayAllowed()) {
+          clearAllEntries();
+        } else {
+          scheduleSync();
+        }
+      }
+    });
+  }
+
+  sendMessage({ type: "GET_SETTINGS" }).then((res) => {
+    if (res && res.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...res.settings };
+    }
+    scheduleSync();
+  });
+
   setInterval(scheduleSync, 1500);
-  scheduleSync();
 })();
