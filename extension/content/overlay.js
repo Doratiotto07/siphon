@@ -453,9 +453,20 @@
   }
 
   function upgradePinterestUrl(rawUrl) {
-    if (!rawUrl || !rawUrl.includes("i.pinimg.com/")) return "";
-    if (rawUrl.includes("/originals/")) return "";
-    return rawUrl.replace(/\/(236x|474x|564x|736x|1200x)\//, "/originals/");
+    if (!rawUrl) return "";
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return "";
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    if (parsed.hostname.toLowerCase() !== "i.pinimg.com") return "";
+    if (parsed.pathname.includes("/originals/")) return "";
+    const upgradedPath = parsed.pathname.replace(/\/(236x|474x|564x|736x|1200x)\//, "/originals/");
+    if (upgradedPath === parsed.pathname) return "";
+    parsed.pathname = upgradedPath;
+    return parsed.toString();
   }
 
   function isImageEligible(img) {

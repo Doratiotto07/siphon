@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -41,9 +42,14 @@ func (s *Server) withCORSAndAuth(next http.Handler) http.Handler {
 }
 
 func isAllowedOrigin(origin string) bool {
-	return strings.HasPrefix(origin, "chrome-extension://") ||
-		strings.HasPrefix(origin, "extension://") ||
-		strings.HasPrefix(origin, "http://127.0.0.1")
+	if strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "extension://") {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Scheme, "http") && parsed.Hostname() == "127.0.0.1"
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -2,8 +2,11 @@ package security
 
 import (
 	"context"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"testing"
+	"time"
 )
 
 type fakeResolver struct {
@@ -12,6 +15,34 @@ type fakeResolver struct {
 
 func (f fakeResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
 	return f.addrs, nil
+}
+
+func TestSafeHTTPClientBlocksRedirectAndLoopback(t *testing.T) {
+	v := NewURLValidatorWithResolver(fakeResolver{
+		addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+	})
+	client := v.NewSafeHTTPClient(5 * time.Second)
+
+	target, _ := url.Parse("http://169.254.169.254/latest/meta-data")
+	if err := client.CheckRedirect(&http.Request{URL: target}, []*http.Request{{}}); err == nil {
+		t.Fatal("expected redirect to link-local metadata IP to be blocked")
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://rebind.example.com/img.png", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(req); err == nil {
+		t.Fatal("expected dial to DNS resolving to loopback IP to be blocked")
+	}
+
+	portReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com:6379/secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(portReq); err == nil {
+		t.Fatal("expected dial to non-HTTP port 6379 to be blocked")
+	}
 }
 
 func TestURLValidator(t *testing.T) {

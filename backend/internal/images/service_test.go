@@ -28,4 +28,13 @@ func TestExtFromMimeOrURL(t *testing.T) {
 	if got := ExtFromMimeOrURL("image/png", "https://example.com/x"); got != "png" {
 		t.Fatalf("expected png, got %q", got)
 	}
+	if got := rawFilenameForExt("../../evil"); got != "raw.jpg" {
+		t.Fatalf("expected raw.jpg for invalid ext, got %q", got)
+	}
+	if got := convertedFilenameForFormat("png"); got != "converted.png" {
+		t.Fatalf("expected converted.png, got %q", got)
+	}
+	if got := convertedFilenameForFormat("../../evil"); got != "converted.jpg" {
+		t.Fatalf("expected converted.jpg fallback, got %q", got)
+	}
 }
