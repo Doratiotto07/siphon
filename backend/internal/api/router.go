@@ -26,6 +26,9 @@ type Server struct {
 }
 
 func NewServer(cfg config.Config, det *detector.Service, dl *downloader.Manager, img *images.Service, validator *security.URLValidator) *Server {
+	if validator == nil {
+		validator = security.NewURLValidator()
+	}
 	s := &Server{
 		cfg:        cfg,
 		detector:   det,
@@ -33,7 +36,7 @@ func NewServer(cfg config.Config, det *detector.Service, dl *downloader.Manager,
 		images:     img,
 		validator:  validator,
 		localToken: cfg.LocalToken,
-		httpClient: &http.Client{Timeout: 8 * time.Second},
+		httpClient: validator.NewSafeHTTPClient(8 * time.Second),
 		mux:        http.NewServeMux(),
 	}
 	s.routes()

@@ -648,12 +648,22 @@ func BuildDefaultQualities(bestLabel string, height int, fps float64) []QualityO
 }
 
 func LooksLikePlaylistURL(rawURL string) bool {
-	lower := strings.ToLower(rawURL)
-	if strings.Contains(lower, "list=") && (strings.Contains(lower, "youtube.com") || strings.Contains(lower, "youtu.be")) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	isYouTube := host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be"
+	if isYouTube && parsed.Query().Has("list") {
 		return true
 	}
+	path := strings.ToLower(parsed.Path)
 	for _, marker := range []string{"/playlist", "/sets/", "/album/", "/albums/", "/mixes/"} {
-		if strings.Contains(lower, marker) {
+		if strings.Contains(path, marker) {
 			return true
 		}
 	}
