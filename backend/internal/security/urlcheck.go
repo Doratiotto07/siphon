@@ -17,6 +17,7 @@ import (
 
 var (
 	ErrInvalidScheme    = errors.New("only http and https URLs are allowed")
+	ErrInvalidPort      = errors.New("only ports 80 and 443 are allowed")
 	ErrMissingHost      = errors.New("URL host is required")
 	ErrUserInfo         = errors.New("URL userinfo is not allowed")
 	ErrBlockedHost      = errors.New("host resolves to a blocked or internal address")
@@ -149,6 +150,9 @@ func (v *URLValidator) NewSafeHTTPClient(timeout time.Duration) *http.Client {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
+			}
+			if port != "80" && port != "443" {
+				return nil, ErrInvalidPort
 			}
 			ips, err := v.ResolvePublicIPs(ctx, host)
 			if err != nil {

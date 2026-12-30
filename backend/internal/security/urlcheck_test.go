@@ -35,6 +35,14 @@ func TestSafeHTTPClientBlocksRedirectAndLoopback(t *testing.T) {
 	if _, err := client.Do(req); err == nil {
 		t.Fatal("expected dial to DNS resolving to loopback IP to be blocked")
 	}
+
+	portReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com:6379/secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(portReq); err == nil {
+		t.Fatal("expected dial to non-HTTP port 6379 to be blocked")
+	}
 }
 
 func TestURLValidator(t *testing.T) {
