@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.3.2)"
+        description: "Release version without leading v (e.g. 1.3.3)"
         required: true
-        default: "1.3.2"
+        default: "1.3.3"
 
 concurrency:
   group: "windows-desktop-release"
@@ -139,11 +139,10 @@ jobs:
             "- **Checksums**: ``SHA256SUMS.txt``",
             "",
             "### Novidades / What's New",
-            "- **Correcao de erros na extensao (Instagram e abas abertas):** eliminado o erro nativo ``Refused to get unsafe header content-range`` em ``media_hook.js`` usando leitura segura via ``getAllResponseHeaders()``",
-            "- **Reconexao limpa apos atualizar a extensao:** corrigido ``Cannot read properties of undefined (reading 'sendMessage')`` em ``overlay.js``, encerrando timers orfaos automaticamente e exibindo aviso claro para recarregar a aba (``F5``)",
-            "- **Release automatica ao atualizar a main:** merges na ``main`` com nova versao em ``desktop/app.go`` agora publicam a GitHub Release automaticamente e disparam a notificacao de atualizacao no aplicativo desktop",
-            "- **Inclui todas as otimizacoes de RAM e CPU da v1.3.1:** ate 88% menos RAM na bandeja (~21 MB), ~94% menos CPU com a janela aberta mantendo a animacao do orbe pixel art laranja, streaming de imagens e acelerador 16x lock-free",
-            "- **Extension stability & auto-release:** fixed CORS header console errors in ``media_hook.js``, graceful extension-reload handling in ``overlay.js``, and automatic GitHub Releases on version bump in ``main``",
+            "- **Instalacao automatica do motor YouTube / 4K / Audio (sem terminal, 0 MB RAM em repouso):** o Siphon Desktop agora instala automaticamente ``yt-dlp.exe``, ``ffmpeg.exe``, ``ffprobe.exe`` e ``node.exe`` oficiais (somente o que faltar no PC, com verificacao **SHA-256**) em ``%LOCALAPPDATA%\\Siphon\\bin``, adiciona no ``PATH`` do usuario no Windows e ativa ``--js-runtimes node`` no YouTube",
+            "- **Correcao definitiva do bug do YouTube baixando ``videoplayback`` de 31 bytes:** bloqueado o fallback para pacotes UMP/SABR (``ump=1``, ``sabr=1``, ``application/vnd.yt-ump``), preservando os downloads de sites de anime/Blogger",
+            "- **Visao Geral com status de ``YT-DLP``, ``FFMPEG / FFPROBE`` e ``NODE.JS`` + botao 1 clique:** clique em **Instalar / Atualizar motor** quando quiser e conte tambem com deteccao de links na pagina inicial do YouTube",
+            "- **Automatic Windows engine setup & YouTube fix:** SHA-256 verified auto-installer for missing ``yt-dlp``, ``ffmpeg``, ``ffprobe``, and ``node`` to user ``PATH`` (0 MB idle RAM), plus permanent fix for 31-byte YouTube ``videoplayback`` UMP downloads",
             "",
             "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
           ) -join "`n"

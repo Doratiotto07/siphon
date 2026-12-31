@@ -114,3 +114,33 @@ func TestSanitizeDownloadFilename(t *testing.T) {
 		t.Fatalf("expected traversal stripped, got %q", got)
 	}
 }
+
+func TestDownloaderRejectsYouTubeUMPStream(t *testing.T) {
+	umpBody := make([]byte, 31)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.yt-ump")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(umpBody)
+		}
+	}))
+	defer ts.Close()
+
+	dest := t.TempDir()
+	dl := NewWithClient(ts.Client())
+	_, err := dl.Download(context.Background(), Request{
+		URL:         ts.URL + "/videoplayback?ump=1&sabr=1",
+		DestDir:     dest,
+		Connections: 4,
+	})
+	if !errors.Is(err, ErrNonMediaStream) {
+		t.Fatalf("expected ErrNonMediaStream for application/vnd.yt-ump response, got %v", err)
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no broken 31-byte videoplayback file written, found %d entries", len(entries))
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -47,10 +48,24 @@ type ytdlpFormat struct {
 }
 
 func (s *Service) inspectWithYTDLP(ctx context.Context, targetURL, referer, userAgent string, includePlaylist bool) ([]VideoItem, error) {
+	items, err := s.inspectWithYTDLPAttempt(ctx, targetURL, referer, userAgent, includePlaylist, true)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such option: --js-runtimes") {
+		return s.inspectWithYTDLPAttempt(ctx, targetURL, referer, userAgent, includePlaylist, false)
+	}
+	return items, err
+}
+
+func (s *Service) inspectWithYTDLPAttempt(ctx context.Context, targetURL, referer, userAgent string, includePlaylist, withJSRuntime bool) ([]VideoItem, error) {
+	ytdlpBin, _, _, nodeBin := s.getBinaries()
 	args := []string{
 		"--dump-single-json",
 		"--no-warnings",
 		"--skip-download",
+	}
+	if withJSRuntime && nodeBin != "" {
+		if _, err := os.Stat(nodeBin); err == nil {
+			args = append(args, "--js-runtimes", "node:"+nodeBin)
+		}
 	}
 	if includePlaylist {
 		args = append(args, "--yes-playlist", "--flat-playlist", "--playlist-end", "50")
@@ -65,7 +80,7 @@ func (s *Service) inspectWithYTDLP(ctx context.Context, targetURL, referer, user
 	}
 	args = append(args, "--", targetURL)
 
-	cmd := exec.CommandContext(ctx, s.ytdlpBin, args...)
+	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
 	procutil.HideWindow(cmd)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

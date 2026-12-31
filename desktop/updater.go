@@ -680,18 +680,18 @@ func defaultChangelogForVersion(version, lang string) string {
 	if strings.EqualFold(lang, "en") {
 		return strings.Join([]string{
 			"### What's New in Siphon v" + version,
-			"- **Extension stability fixes (Instagram & open tabs):** eliminated `Refused to get unsafe header \"content-range\"` errors in `media_hook.js` by reading only CORS-exposed headers safely via `getAllResponseHeaders()`",
-			"- **Graceful extension reload handling:** fixed `Cannot read properties of undefined (reading 'sendMessage')` in `overlay.js` when tabs stay open across updates, auto-cleaning orphaned watchers and showing a clear reload prompt",
-			"- **Automatic GitHub Releases on `main`:** bumping the app version and merging into `main` now automatically builds and publishes the new Windows release and notifies installed desktop apps",
-			"- **Includes all v1.3.1 RAM & CPU optimizations:** up to 88% lower tray RAM (~21 MB), ~94% lower open-window CPU keeping the animated 16-bit orange orb, streaming image downloads and lock-free 16x accelerator",
+			"- **Automatic YouTube / 4K / Audio engine setup (zero terminal, 0 MB idle RAM):** Siphon Desktop now automatically installs missing official `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, and `node.exe` (SHA-256 verified) into `%LOCALAPPDATA%\\Siphon\\bin`, registers them in Windows user `PATH`, and wires `--js-runtimes node` for YouTube",
+			"- **Fixed YouTube `videoplayback` 31-byte download bug:** blocked YouTube UMP/SABR control chunks (`ump=1`, `sabr=1`, `application/vnd.yt-ump`) from falling back into raw HTTP downloads while keeping progressive anime/Blogger streams working",
+			"- **YouTube homepage card permalink detection + 1-click engine updater:** click **Install / Update engine** anytime in Overview to update `yt-dlp` and check `YT-DLP`, `FFMPEG / FFPROBE`, and `NODE.JS` live status",
+			"- **Includes all v1.3.1-v1.3.2 improvements:** up to 88% lower tray RAM, animated 16-bit orange orb, extension CORS & reload stability fixes, and automatic releases on `main`",
 		}, "\n")
 	}
 	return strings.Join([]string{
 		"### Novidades do Siphon v" + version,
-		"- **Correcao de erros na extensao (Instagram e abas abertas):** eliminado o erro nativo `Refused to get unsafe header \"content-range\"` em `media_hook.js` usando leitura segura via `getAllResponseHeaders()`",
-		"- **Reconexao limpa apos atualizar a extensao:** corrigido o erro `Cannot read properties of undefined (reading 'sendMessage')` em `overlay.js`, encerrando timers orfaos automaticamente e exibindo aviso claro para recarregar a aba (`F5`)",
-		"- **Publicacao automatica de releases ao atualizar a `main`:** ao subir nova versao na `main`, o GitHub Actions gera a release automaticamente e dispara a notificacao de atualizacao no aplicativo desktop",
-		"- **Inclui todas as otimizacoes de RAM/CPU da v1.3.1:** ate 88% menos RAM na bandeja (~21 MB), ~94% menos CPU com a janela aberta mantendo o orbe pixel art animado, streaming de imagens e acelerador 16x lock-free",
+		"- **Instalacao automatica do motor YouTube / 4K / Audio (sem terminal, 0 MB RAM em repouso):** o Siphon Desktop agora instala automaticamente o que estiver faltando (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` e `node.exe` oficiais com verificacao **SHA-256**) em `%LOCALAPPDATA%\\Siphon\\bin`, adiciona no `PATH` do usuario no Windows e ativa `--js-runtimes node` no YouTube",
+		"- **Correcao definitiva do bug do YouTube baixando `videoplayback` de `31 B`:** bloqueado o fallback para pacotes de controle UMP/SABR (`ump=1`, `sabr=1`, `application/vnd.yt-ump`), mantendo sites de anime e streams progressivos funcionando normalmente",
+		"- **Card de Node.js + botao 1 clique em Visao Geral:** acompanhe `YT-DLP`, `FFMPEG / FFPROBE` e `NODE.JS` em tempo real e clique em **Instalar / Atualizar motor** quando quiser, alem da deteccao de links na home do YouTube",
+		"- **Inclui todas as melhorias da v1.3.1-v1.3.2:** ate 88% menos RAM na bandeja, orbe pixel art animado otimizado, correcoes da extensao e releases automaticas na `main`",
 	}, "\n")
 }
 

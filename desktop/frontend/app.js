@@ -14,7 +14,14 @@ const I18N = {
     cardBackend: "Motor Go local",
     cardExtension: "Extensao do navegador",
     ytdlpMeta: "Extrator de videos e playlists",
-    ffmpegMeta: "Audio MP3/WAV/FLAC + MP4 WhatsApp",
+    ffmpegMeta: "Audio MP3/WAV/FLAC + FFprobe + MP4",
+    nodeMeta: "Runtime JS para YouTube (PATH)",
+    depsPanelTitle: "Motor de midia (YouTube, 4K e Audio)",
+    depsPanelDesc: "Instala ou atualiza yt-dlp, FFmpeg, FFprobe e Node.js com verificacao SHA-256 no PATH do usuario (0 MB RAM em repouso).",
+    installDepsBtn: "Instalar / Atualizar motor",
+    installingDepsBtn: "Instalando...",
+    depsBannerTitle: "Preparando motor YouTube / 4K / Audio",
+    depsBannerDesc: "Instalando ferramentas ausentes (yt-dlp, FFmpeg, FFprobe, Node.js) no PATH do usuario — 0 MB RAM em repouso.",
     quickStartupTitle: "Iniciar com o Windows",
     quickStartupDesc: "Inicia o motor Siphon automaticamente ao entrar no Windows.",
     quickExtTitle: "Extensao ativa",
@@ -174,7 +181,14 @@ const I18N = {
     cardBackend: "Local Go engine",
     cardExtension: "Browser extension",
     ytdlpMeta: "Video and playlist extractor",
-    ffmpegMeta: "MP3/WAV/FLAC audio + WhatsApp MP4",
+    ffmpegMeta: "MP3/WAV/FLAC audio + FFprobe + MP4",
+    nodeMeta: "JS runtime for YouTube (PATH)",
+    depsPanelTitle: "Media engine (YouTube, 4K & Audio)",
+    depsPanelDesc: "Installs or updates yt-dlp, FFmpeg, FFprobe and Node.js with SHA-256 verification to user PATH (0 MB idle RAM).",
+    installDepsBtn: "Install / Update engine",
+    installingDepsBtn: "Installing...",
+    depsBannerTitle: "Setting up YouTube / 4K / Audio engine",
+    depsBannerDesc: "Installing missing tools (yt-dlp, FFmpeg, FFprobe, Node.js) to user PATH — 0 MB idle RAM.",
     quickStartupTitle: "Start with Windows",
     quickStartupDesc: "Launch Siphon automatically when signing into Windows.",
     quickExtTitle: "Extension active",
@@ -1356,10 +1370,25 @@ function renderStatus(st) {
   pillYt.textContent = st.ytdlpInstalled ? "OK" : "!";
   pillYt.className = st.ytdlpInstalled ? "pill is-ok" : "pill is-warn";
 
-  document.getElementById("stat-ffmpeg").textContent = st.ffmpegInstalled ? t("installed") : t("missing");
+  const ffAllOk = Boolean(st.ffmpegInstalled && st.ffprobeInstalled);
+  document.getElementById("stat-ffmpeg").textContent = ffAllOk ? t("installed") : t("missing");
   const pillFf = document.getElementById("pill-ffmpeg");
-  pillFf.textContent = st.ffmpegInstalled ? "OK" : "!";
-  pillFf.className = st.ffmpegInstalled ? "pill is-ok" : "pill is-warn";
+  pillFf.textContent = ffAllOk ? "OK" : "!";
+  pillFf.className = ffAllOk ? "pill is-ok" : "pill is-warn";
+
+  const statNode = document.getElementById("stat-node");
+  const pillNode = document.getElementById("pill-node");
+  if (statNode && pillNode) {
+    statNode.textContent = st.nodeInstalled ? (st.nodeVersion || t("installed")) : t("missing");
+    pillNode.textContent = st.nodeInstalled ? "OK" : "!";
+    pillNode.className = st.nodeInstalled ? "pill is-ok" : "pill is-warn";
+  }
+
+  const installDepsBtn = document.getElementById("install-deps-btn");
+  if (installDepsBtn) {
+    installDepsBtn.disabled = Boolean(st.depsInstalling);
+    installDepsBtn.textContent = st.depsInstalling ? t("installingDepsBtn") : t("installDepsBtn");
+  }
 
   const extInput = document.getElementById("ext-dir-input");
   if (!extInput.value && st.defaultExtDir) {
@@ -1628,6 +1657,9 @@ if (window.runtime && window.runtime.EventsOn) {
   window.runtime.EventsOn("update:progress", (prog) => {
     if (prog) renderUpdateProgress(prog);
   });
+  window.runtime.EventsOn("deps:progress", (prog) => {
+    if (prog) renderDepsProgress(prog);
+  });
   window.runtime.EventsOn("window:hidden", () => {
     trayHidden = true;
     uiVisible = false;
@@ -1737,7 +1769,7 @@ function openChangelogModal(mode, data) {
   const installBtn = document.getElementById("changelog-install-btn");
   const bodyEl = document.getElementById("changelog-body");
 
-  const ver = data.version || data.latestVersion || "1.3.2";
+  const ver = data.version || data.latestVersion || "1.3.3";
   const fromVer = data.fromVersion || "";
 
   if (mode === "post-update") {
@@ -1795,7 +1827,7 @@ function renderUpdateBanner() {
   if (dot) dot.hidden = !hasUpdate;
 
   if (settingsTitle) {
-    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.2"}`;
+    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.3"}`;
   }
   if (settingsDesc) {
     if (latestUpdateInfo.error) {
@@ -1917,6 +1949,76 @@ async function checkPostUpdateOnce() {
 document.getElementById("check-updates-btn").addEventListener("click", () => void triggerUpdateCheck(true));
 document.getElementById("settings-check-updates-btn").addEventListener("click", () => void triggerUpdateCheck(true));
 document.getElementById("update-install-btn").addEventListener("click", () => void triggerUpdateInstall());
+function renderDepsProgress(prog) {
+  const banner = document.getElementById("deps-banner");
+  const pill = document.getElementById("deps-banner-pill");
+  const msgEl = document.getElementById("deps-banner-msg");
+  const fill = document.getElementById("deps-progress-fill");
+  const text = document.getElementById("deps-progress-text");
+  const retryBtn = document.getElementById("deps-banner-retry-btn");
+  const closeBtn = document.getElementById("deps-banner-close-btn");
+  const installBtn = document.getElementById("install-deps-btn");
+  if (!banner) return;
+
+  banner.hidden = false;
+  const pct = Math.min(100, Math.max(0, Number(prog.percent) || 0));
+  if (fill) {
+    fill.style.width = `${pct.toFixed(1)}%`;
+    fill.classList.toggle("is-done", prog.stage === "done");
+  }
+  if (text) text.textContent = `${pct.toFixed(0)}% · ${prog.message || ""}`;
+  if (msgEl && prog.message) msgEl.textContent = prog.message;
+
+  const isDone = prog.stage === "done";
+  const isErr = prog.stage === "error";
+  if (pill) {
+    pill.textContent = isDone ? "OK" : isErr ? "ERR" : "SETUP";
+    pill.className = isDone ? "pill is-ok" : isErr ? "pill is-err" : "pill is-warn";
+  }
+  if (retryBtn) retryBtn.hidden = !isErr;
+  if (closeBtn) closeBtn.hidden = !(isDone || isErr);
+  if (installBtn) {
+    installBtn.disabled = !(isDone || isErr);
+    installBtn.textContent = (isDone || isErr) ? t("installDepsBtn") : t("installingDepsBtn");
+  }
+  if (isDone || isErr) {
+    void refreshStatusOnly();
+    if (isDone) {
+      setTimeout(() => {
+        if (banner && pill && pill.textContent === "OK") {
+          banner.hidden = true;
+        }
+      }, 6000);
+    }
+  }
+}
+
+async function triggerDepsInstall(forceUpdate) {
+  if (!api || !api.InstallDependencies) return;
+  const installBtn = document.getElementById("install-deps-btn");
+  if (installBtn) {
+    installBtn.disabled = true;
+    installBtn.textContent = t("installingDepsBtn");
+  }
+  try {
+    await api.InstallDependencies(Boolean(forceUpdate));
+  } catch (err) {
+    renderDepsProgress({
+      stage: "error",
+      tool: "all",
+      percent: 0,
+      message: String(err && err.message ? err.message : err)
+    });
+  }
+}
+
+document.getElementById("install-deps-btn").addEventListener("click", () => void triggerDepsInstall(true));
+document.getElementById("deps-banner-retry-btn").addEventListener("click", () => void triggerDepsInstall(false));
+document.getElementById("deps-banner-close-btn").addEventListener("click", () => {
+  const b = document.getElementById("deps-banner");
+  if (b) b.hidden = true;
+});
+
 document.getElementById("changelog-install-btn").addEventListener("click", () => void triggerUpdateInstall());
 document.getElementById("update-dismiss-btn").addEventListener("click", () => {
   if (latestUpdateInfo && latestUpdateInfo.latestVersion) {

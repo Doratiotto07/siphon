@@ -249,10 +249,26 @@ function classifyMedia(rawUrl, contentType, contentRange = "", statusCode = 0) {
   if (AUDIO_EXTENSIONS.some((ext) => clean.endsWith(ext)) || mime.startsWith("audio/")) {
     return { source_type: "direct", mime_type: mime || "audio/mpeg" };
   }
-  // Google Video / Blogger / signed streaming URLs without a file extension.
-  if (fullLower.includes("/videoplayback") && (fullLower.includes("mime=video") || fullLower.includes("mime=audio") || fullLower.includes("id="))) {
-    const isAudio = fullLower.includes("mime=audio");
-    return { source_type: "direct", mime_type: mime || (isAudio ? "audio/mp4" : "video/mp4") };
+  // Skip YouTube SABR/UMP control chunks (return ~31 B application/vnd.yt-ump on plain GET);
+  // keep progressive Blogger / Google Video /videoplayback streams used on anime sites.
+  if (mime.includes("vnd.yt-ump")) {
+    return null;
+  }
+  if (fullLower.includes("/videoplayback")) {
+    if (
+      fullLower.includes("ump=1") ||
+      fullLower.includes("sabr=1") ||
+      fullLower.includes("&range=") ||
+      fullLower.includes("?range=") ||
+      fullLower.includes("&rn=") ||
+      fullLower.includes("&rbuf=")
+    ) {
+      return null;
+    }
+    if (fullLower.includes("mime=video") || fullLower.includes("mime=audio") || fullLower.includes("id=")) {
+      const isAudio = fullLower.includes("mime=audio");
+      return { source_type: "direct", mime_type: mime || (isAudio ? "audio/mp4" : "video/mp4") };
+    }
   }
   // Large 206 Partial Content streams (e.g. HTML5/MSE media served as application/octet-stream).
   if (statusCode === 206 || contentRange) {

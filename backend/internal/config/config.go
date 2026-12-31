@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,10 +21,18 @@ type Config struct {
 	YTDLPBin               string
 	FFmpegBin              string
 	FFprobeBin             string
+	NodeBin                string
 }
 
 func Load() Config {
 	tempDir := envOr("TEMP_DIR", filepath.Join(os.TempDir(), "brave-video-downloader"))
+
+	// Make sure Siphon's managed bin dir is visible to child processes (e.g. yt-dlp finding ffmpeg/node).
+	if binDir := ManagedBinDir(); binDir != "" {
+		if st, err := os.Stat(binDir); err == nil && st.IsDir() {
+			AddDirToProcessPath(binDir)
+		}
+	}
 
 	cfg := Config{
 		Addr:                   envOr("ADDR", "127.0.0.1:8787"),
@@ -32,9 +42,10 @@ func Load() Config {
 		InspectTimeout:         time.Duration(envInt("INSPECT_TIMEOUT_SECONDS", 25)) * time.Second,
 		DownloadTimeout:        time.Duration(envInt("DOWNLOAD_TIMEOUT_MINUTES", 60)) * time.Minute,
 		LocalToken:             os.Getenv("LOCAL_TOKEN"),
-		YTDLPBin:               resolveBin("YTDLP_BIN", "yt-dlp"),
-		FFmpegBin:              resolveBin("FFMPEG_BIN", "ffmpeg"),
-		FFprobeBin:             resolveBin("FFPROBE_BIN", "ffprobe"),
+		YTDLPBin:               ResolveBinary("YTDLP_BIN", "yt-dlp"),
+		FFmpegBin:              ResolveBinary("FFMPEG_BIN", "ffmpeg"),
+		FFprobeBin:             ResolveBinary("FFPROBE_BIN", "ffprobe"),
+		NodeBin:                ResolveBinary("NODE_BIN", "node"),
 	}
 	if cfg.MaxConcurrentDownloads < 1 {
 		cfg.MaxConcurrentDownloads = 1
@@ -43,6 +54,109 @@ func Load() Config {
 		cfg.FileTTL = time.Minute
 	}
 	return cfg
+}
+
+// ManagedBinDir returns the per-user directory where Siphon installs managed CLI tools
+// (yt-dlp, ffmpeg, ffprobe, node) without requiring administrator privileges.
+func ManagedBinDir() string {
+	if runtime.GOOS == "windows" {
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			return filepath.Join(localApp, "Siphon", "bin")
+		}
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "Siphon", "bin")
+	}
+	return filepath.Join(os.TempDir(), "Siphon", "bin")
+}
+
+// AddDirToProcessPath appends dir to the current process PATH if not already present.
+func AddDirToProcessPath(dir string) {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return
+	}
+	cur := os.Getenv("PATH")
+	sep := string(os.PathListSeparator)
+	for _, entry := range filepath.SplitList(cur) {
+		if equalPathEntry(entry, clean) {
+			return
+		}
+	}
+	if cur == "" {
+		_ = os.Setenv("PATH", clean)
+	} else {
+		_ = os.Setenv("PATH", cur+sep+clean)
+	}
+}
+
+func equalPathEntry(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// ResolveBinary locates an executable checking env overrides, Siphon's managed bin dir
+// (so updated managed tools take effect immediately), PATH, executable sibling folders,
+// and common Windows tool locations.
+func ResolveBinary(envKey, defaultName string) string {
+	if custom := strings.TrimSpace(os.Getenv(envKey)); custom != "" {
+		return custom
+	}
+	exeName := defaultName
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(exeName), ".exe") {
+		exeName += ".exe"
+	}
+	if managed := ManagedBinDir(); managed != "" {
+		candidate := filepath.Join(managed, exeName)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if p, err := exec.LookPath(defaultName); err == nil {
+		return p
+	}
+	for _, dir := range extraSearchDirs(defaultName) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, exeName)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return defaultName
+}
+
+func extraSearchDirs(toolName string) []string {
+	var dirs []string
+	if managed := ManagedBinDir(); managed != "" {
+		dirs = append(dirs, managed)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir := filepath.Dir(exe)
+		dirs = append(dirs, filepath.Join(exeDir, "bin"), exeDir)
+	}
+	if runtime.GOOS == "windows" {
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			dirs = append(dirs, filepath.Join(localApp, "Microsoft", "WinGet", "Links"))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dirs = append(dirs, filepath.Join(home, "scoop", "shims"))
+		}
+		if progData := strings.TrimSpace(os.Getenv("ProgramData")); progData != "" {
+			dirs = append(dirs, filepath.Join(progData, "chocolatey", "bin"))
+		}
+		if strings.EqualFold(toolName, "node") {
+			if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+				dirs = append(dirs, filepath.Join(pf, "nodejs"))
+			}
+		}
+	}
+	return dirs
 }
 
 func envOr(key, fallback string) string {
@@ -62,14 +176,4 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
-}
-
-func resolveBin(envKey, defaultName string) string {
-	if custom := os.Getenv(envKey); custom != "" {
-		return custom
-	}
-	if p, err := exec.LookPath(defaultName); err == nil {
-		return p
-	}
-	return defaultName
 }
