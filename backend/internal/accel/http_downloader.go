@@ -38,6 +38,12 @@ var (
 		"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
 		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
 	}
+	copyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 64*1024)
+			return &b
+		},
+	}
 )
 
 type Segment struct {
@@ -210,15 +216,23 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 	}
 
 	var downloaded atomic.Int64
-	for _, seg := range meta.Segments {
+	segOffsets := make([]atomic.Int64, len(meta.Segments))
+	for i, seg := range meta.Segments {
+		segOffsets[i].Store(seg.Offset)
 		downloaded.Add(seg.Offset)
+	}
+
+	syncMetaOffsets := func() {
+		for i := range meta.Segments {
+			meta.Segments[i].Offset = segOffsets[i].Load()
+		}
 	}
 
 	var metaMu sync.Mutex
 	segCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Periodic progress reporter + checkpoint persistence.
+	// Periodic progress reporter + dirty-checked checkpoint persistence.
 	stopReport := make(chan struct{})
 	var reportWG sync.WaitGroup
 	reportWG.Add(1)
@@ -227,7 +241,9 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 		ticker := time.NewTicker(350 * time.Millisecond)
 		defer ticker.Stop()
 		lastBytes := downloaded.Load()
+		lastSavedBytes := lastBytes
 		lastTime := time.Now()
+		lastSaveTime := lastTime
 		var smoothSpeed float64
 		for {
 			select {
@@ -260,9 +276,14 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 						Filename:        filepath.Base(meta.FinalPath),
 					})
 				}
-				metaMu.Lock()
-				_ = saveMeta(metaPath, meta)
-				metaMu.Unlock()
+				if cur != lastSavedBytes && now.Sub(lastSaveTime) >= 1500*time.Millisecond {
+					metaMu.Lock()
+					syncMetaOffsets()
+					_ = saveMeta(metaPath, meta)
+					metaMu.Unlock()
+					lastSavedBytes = cur
+					lastSaveTime = now
+				}
 			}
 		}
 	}()
@@ -275,7 +296,7 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if segErr := d.downloadSegment(segCtx, req, file, meta, segIdx, &metaMu, &downloaded); segErr != nil {
+			if segErr := d.downloadSegment(segCtx, req, file, meta.Segments[segIdx], &segOffsets[segIdx], &downloaded, segIdx); segErr != nil {
 				errOnce.Do(func() {
 					firstErr = segErr
 					cancel()
@@ -288,6 +309,7 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 	reportWG.Wait()
 
 	metaMu.Lock()
+	syncMetaOffsets()
 	_ = saveMeta(metaPath, meta)
 	metaMu.Unlock()
 
@@ -329,16 +351,13 @@ func (d *Downloader) downloadSegment(
 	ctx context.Context,
 	req Request,
 	file *os.File,
-	meta *Meta,
-	idx int,
-	metaMu *sync.Mutex,
+	seg Segment,
+	segOffset *atomic.Int64,
 	downloaded *atomic.Int64,
+	idx int,
 ) error {
-	metaMu.Lock()
-	seg := meta.Segments[idx]
-	start := seg.Start + seg.Offset
+	start := seg.Start + segOffset.Load()
 	end := seg.End
-	metaMu.Unlock()
 
 	if start > end {
 		return nil
@@ -376,7 +395,9 @@ func (d *Downloader) downloadSegment(
 		reader = req.Limiter.WrapReader(ctx, reader)
 	}
 
-	buf := make([]byte, 64*1024)
+	bp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bp)
+	buf := *bp
 	writePos := start
 	remaining := end - start + 1
 	for remaining > 0 {
@@ -395,10 +416,7 @@ func (d *Downloader) downloadSegment(
 			writePos += int64(n)
 			remaining -= int64(n)
 			downloaded.Add(int64(n))
-
-			metaMu.Lock()
-			meta.Segments[idx].Offset += int64(n)
-			metaMu.Unlock()
+			segOffset.Add(int64(n))
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
@@ -448,7 +466,9 @@ func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta
 		reader = req.Limiter.WrapReader(ctx, reader)
 	}
 
-	buf := make([]byte, 64*1024)
+	bp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bp)
+	buf := *bp
 	var total int64
 	lastReport := time.Now()
 	lastBytes := int64(0)

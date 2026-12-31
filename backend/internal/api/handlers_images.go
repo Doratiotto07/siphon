@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -42,5 +41,5 @@ func (s *Server) handleDownloadImageFile(w http.ResponseWriter, r *http.Request)
 	if item.SizeBytes > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(item.SizeBytes, 10))
 	}
-	_, _ = io.Copy(w, f)
+	_, _ = copyPooled(w, f)
 }

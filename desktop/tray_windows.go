@@ -143,6 +143,7 @@ type systemTray struct {
 	cb          trayCallbacks
 	activeCount int
 	speedBPS    float64
+	lastTip     string
 	done        chan struct{}
 }
 
@@ -282,18 +283,20 @@ func loadTrayIcon(hInst uintptr) uintptr {
 }
 
 func (t *systemTray) updateStatus(activeCount int, speedBPS float64) {
-	t.mu.Lock()
-	t.activeCount = activeCount
-	t.speedBPS = speedBPS
-	hwnd := t.hwnd
-	t.mu.Unlock()
-	if hwnd == 0 {
-		return
-	}
 	tip := "Siphon"
 	if activeCount > 0 {
 		tip = fmt.Sprintf("Siphon · %d ativo(s) · %.1f MB/s", activeCount, speedBPS/(1024*1024))
 	}
+	t.mu.Lock()
+	t.activeCount = activeCount
+	t.speedBPS = speedBPS
+	hwnd := t.hwnd
+	if hwnd == 0 || tip == t.lastTip {
+		t.mu.Unlock()
+		return
+	}
+	t.lastTip = tip
+	t.mu.Unlock()
 	// nosemgrep: go.lang.security.audit.unsafe.use-of-unsafe-block -- Win32 NOTIFYICONDATAW requires struct size
 	nidSize := uint32(unsafe.Sizeof(notifyIconDataW{}))
 	nid := notifyIconDataW{

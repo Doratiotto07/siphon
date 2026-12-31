@@ -92,11 +92,13 @@ async function pullSettingsFromBackend() {
 async function pingBackendHealth() {
   try {
     // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
-    await fetch(`${API_BASE}/api/v1/health`, {
+    const res = await fetch(`${API_BASE}/api/v1/health`, {
       headers: { "X-Siphon-Client": "extension" }
     });
+    return Boolean(res && res.ok);
   } catch {
     // Ignore when desktop app/backend is closed.
+    return false;
   }
 }
 
@@ -111,10 +113,12 @@ async function saveSettings(patch) {
   return next;
 }
 
-setInterval(() => {
-  void pingBackendHealth();
-  void pullSettingsFromBackend();
-}, 15000);
+setInterval(async () => {
+  const alive = await pingBackendHealth();
+  if (alive) {
+    await pullSettingsFromBackend();
+  }
+}, 25000);
 
 function updateActionBadge(settings) {
   if (!chrome.action || !chrome.action.setBadgeText) return;

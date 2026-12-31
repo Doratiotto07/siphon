@@ -24,7 +24,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 			defer f.Close()
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Header().Set("Cache-Control", "private, max-age=300")
-			_, _ = io.Copy(w, io.LimitReader(f, maxThumbBytes))
+			_, _ = copyPooled(w, io.LimitReader(f, maxThumbBytes))
 			return
 		}
 	}
@@ -80,5 +80,5 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxThumbBytes))
+	_, _ = copyPooled(w, io.LimitReader(resp.Body, maxThumbBytes))
 }

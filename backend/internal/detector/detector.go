@@ -116,6 +116,8 @@ func (s *Service) Get(id string) (VideoItem, bool) {
 	return item, ok
 }
 
+const maxCachedVideos = 100
+
 func (s *Service) put(item VideoItem) VideoItem {
 	if item.ID == "" {
 		item.ID = newID()
@@ -126,9 +128,30 @@ func (s *Service) put(item VideoItem) VideoItem {
 	if item.RawThumbURL != "" || item.LocalThumbPath != "" {
 		item.ThumbnailURL = "/api/v1/thumb/" + item.ID
 	}
+	var evictedThumb string
 	s.mu.Lock()
 	s.items[item.ID] = item
+	if len(s.items) > maxCachedVideos {
+		var oldestID string
+		var oldestAt time.Time
+		for id, cur := range s.items {
+			if id == item.ID {
+				continue
+			}
+			if oldestID == "" || cur.CreatedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = cur.CreatedAt
+			}
+		}
+		if oldestID != "" {
+			evictedThumb = s.items[oldestID].LocalThumbPath
+			delete(s.items, oldestID)
+		}
+	}
 	s.mu.Unlock()
+	if evictedThumb != "" {
+		_ = os.Remove(evictedThumb)
+	}
 	return item
 }
 

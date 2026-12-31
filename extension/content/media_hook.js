@@ -148,9 +148,7 @@
           const cl = parseInt((res.headers && res.headers.get("content-length")) || "0", 10);
           const lowMime = mime.toLowerCase();
           const couldBeManifest =
-            !lowMime.includes("html") &&
-            !lowMime.includes("css") &&
-            !lowMime.includes("javascript") &&
+            !isNonMediaMime(lowMime) &&
             (cl === 0 || cl <= 1024 * 1024);
           if (couldBeManifest && typeof res.clone === "function") {
             res.clone().arrayBuffer().then((ab) => inspectArrayBufferSnippet(url, ab, mime)).catch(() => {});
@@ -205,6 +203,7 @@
   }
 
   function scanMainWorldPlayers() {
+    if (document.hidden) return;
     try {
       // Vidstack / web-component media players (used by animefire.one and modern SPAs).
       const customPlayers = document.querySelectorAll("media-player, video-js, plyr, mux-player, shaka-player");
@@ -245,5 +244,5 @@
   document.addEventListener("play", scanMainWorldPlayers, true);
   document.addEventListener("loadedmetadata", scanMainWorldPlayers, true);
   document.addEventListener("DOMContentLoaded", scanMainWorldPlayers);
-  setInterval(scanMainWorldPlayers, 1500);
+  setInterval(scanMainWorldPlayers, 3000);
 })();

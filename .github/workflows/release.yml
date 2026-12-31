@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.3.0)"
+        description: "Release version without leading v (e.g. 1.3.1)"
         required: true
-        default: "1.3.0"
+        default: "1.3.1"
 
 permissions:
   contents: write
@@ -83,10 +83,11 @@ jobs:
             "- **Checksums**: ``SHA256SUMS.txt``",
             "",
             "### Novidades / What's New",
-            "- Novo design completo em **Pixel Art 16-bit Laranja** (moldura gotica em bronze escuro, fundo obsidiana e detalhes laranja) no App Desktop, Popup da Extensao e botoes flutuantes nos sites",
-            "- **Orbe pixelado animado** com liquido laranja borbulhante, **grafico de velocidade pixelado** em tempo real, atalhos de **Categorias** e slider rapido de **Limite de Banda** na barra lateral",
-            "- **Barras de progresso em formato de lanca** e painel inspetor direito com **rosacea de vitral laranja de 16 petalas** + detalhes de velocidade, conexoes (ate 16x) e GPU/CPU",
-            "- Atualizador automatico com notificacao no Windows, verificacao **SHA-256** e modal automatico de novidades apos instalar a atualizacao",
+            "- **Reducao drastica de RAM e CPU (-88% RAM na bandeja, ~21 MB vs ~172 MB; ~94% menos CPU com a janela aberta)** com `WebviewGpuIsDisabled`, flags enxutas do WebView2, `EmptyWorkingSet` na bandeja e tuning do GC em Go (`GOGC=25`, `GOMEMLIMIT`)",
+            "- **Animacao do orbe pixel art laranja 100% mantida e otimizada** via `ImageData` pre-cacheado (1 draw call por frame em vez de ~2.300 `fillRect`), pausando automaticamente quando minimizado/na bandeja",
+            "- **UI sem travamentos nem picos de memoria:** reconciliacao incremental dos cards de download, rosacea SVG de 16 petalas memoizada e eliminacao do polling destrutivo de 5 segundos",
+            "- **Motor Go e extensao MV3 mais leves:** download de imagens ate 35 MiB em streaming direto para o disco, acelerador 16x lock-free com `sync.Pool`, broadcast coalesced na fila, streaming JSON do `yt-dlp` e observadores otimizados no navegador",
+            "- **Massive RAM & CPU optimization (-88% tray RAM, ~94% lower open-window CPU)** keeping the animated 16-bit orange orb via pre-cached `ImageData`, streaming image downloads, lock-free 16x accelerator and lighter MV3 browser observers",
             "",
             "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
           ) -join "`n"
