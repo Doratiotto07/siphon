@@ -2,7 +2,17 @@
 
 [Português](README.md) | [English](README.en.md)
 
-A **Windows desktop app** built in **Go (Wails v2)** with a custom branded installer (`.exe` / `.zip` on the GitHub **Releases** sidebar) paired with a **Manifest V3** extension (compatible with **Brave, Chrome, Edge, Opera, and Vivaldi**) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
+A **Windows 64-bit (Intel & AMD) desktop app** built in **Go (Wails v2)** featuring a multi-connection download accelerator, a **16-bit orange pixel-art UI**, a custom branded installer (`.exe` / `.zip` on the GitHub **Releases** sidebar), an automatic GitHub Releases updater, and a **Manifest V3** browser extension (compatible with **Brave, Chrome, Edge, Opera, and Vivaldi**) to download **videos**, **audio** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` with selectable **kbps**), **full playlists** (`.zip`), and **high-resolution images**, powered by `yt-dlp` and `ffmpeg`.
+
+## Screenshots
+
+### Desktop App (Windows x64 — English)
+
+![Siphon Desktop App — 16-bit Pixel Art (EN)](docs/screenshots/desktop-en.png)
+
+### Browser Extension (Manifest V3 — English)
+
+![Siphon Extension Popup — 16-bit Pixel Art (EN)](docs/screenshots/extension-en.png)
 
 ## Windows Download (Releases)
 
@@ -12,7 +22,7 @@ Download from the right-hand **Releases** sidebar at `https://github.com/Doratio
 - **Portable (`.zip`):** `Siphon-v1.3.0-windows-x64-portable.zip` (Windows 64-bit — **Intel & AMD**) — extract and run `Siphon.exe`.
 - **Extension (`.zip`):** `Siphon-Extension-v1.3.0.zip` — also exportable directly from inside the desktop app.
 
-> **Important:** the desktop app runs the local Go engine (`127.0.0.1:8787`) and syncs language (`PT-BR` / `EN`) and settings with your browser. **Without loading the extension in your browser, Siphon cannot capture media from websites.**
+> **Important:** the desktop app runs the local Go engine (`127.0.0.1:8787`) silently in the Windows system tray and syncs language (`PT-BR` / `EN`) and settings with your browser. **Without loading the extension in your browser, Siphon cannot capture media from websites.**
 
 To build the installer and release bundles locally on Windows:
 
@@ -22,12 +32,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1
 
 ## Features
 
-- **In-page floating button (Shadow DOM):** appears in the top-right corner of visible videos (`>= 180×120px`) and on hover over large images (`>= 180×140px`).
-- **Full popup UI:** load the active tab or paste any URL, filter tabs with live counts (`All`, `Videos`, `Audio`, `Playlists`, `Images`), and `16:9` thumbnails.
-- **Best video quality:** automatically picks `bestvideo*+bestaudio/best` (remuxed to `mp4` with automatic `mkv` fallback) or lets you pick any available resolution (`2160p 4K`, `1080p`, `720p`, etc.).
-- **Audio formats & kbps bitrate:** `MP3`, `WAV` (lossless), `FLAC` (lossless), `M4A`, and `OPUS`, with selectable bitrate (`Best VBR`, `320`, `256`, `192`, `128`, `96`, `64 kbps`).
-- **Playlists bundled as `.zip`:** detects video and audio playlists (YouTube, YouTube Music, SoundCloud, Bandcamp, etc.), tracks item progress (`Item X/Y`), and downloads a single `.zip` archive.
-- **Original-resolution images:** selects the highest-resolution `srcset` entry, upgrades Pinterest URLs to `/originals/` with safe fallback, and supports optional `PNG` or `JPG` conversion.
+- **16-bit Orange Pixel Art UI:** unified gothic bronze-and-obsidian interface across the desktop app, extension popup, and in-page controls — complete with an animated bubbling pixel orb, real-time pixelated speed sparkline, spear-tip progress bars, a 16-petal stained-glass rose-window inspector, category filters, and a quick bandwidth limit slider.
+- **Multi-Connection Download Accelerator (up to 16x):** persistent download queue with pause/resume, configurable bandwidth limit (`MB/s`), drive/folder picker, and automatic sorting into `Videos`, `Audio`, `Playlists`, `Images`, and `Files`.
+- **Hardware Acceleration (GPU / CPU):** automatic probe for **NVIDIA (NVENC)**, **Intel (Quick Sync)**, **AMD (AMF)**, and **CPU (Intel/AMD)** with seamless fallback.
+- **Automatic GitHub Releases Updater:** Windows tray notification and in-app banner whenever a new release ships, **SHA-256** integrity check against `SHA256SUMS.txt`, and an automatic post-update **What's New** modal after upgrading.
+- **Silent background mode:** native Windows system tray, optional **Start with Windows** (minimized), and zero flashing CMD windows.
+- **Universal media detection:** captures live streams (`HLS/M3U8`, `DASH/MPD`, `MP4`, `videoplayback`, embedded iframe players, and Shadow DOM), with a 10-minute smart cache and **WhatsApp-compatible MP4** output.
+- **In-page floating controls (Shadow DOM):** appears on videos, audio players, beside YouTube's bell icon, and on hover over large images — fully toggleable by media type or per site.
+- **Videos, Audio (`kbps`), Playlists (`.zip`), and Original Images:** up to `4K/2160p` video, `MP3`/`WAV`/`FLAC`/`M4A`/`OPUS` audio (`Best VBR` to `64 kbps`), full playlists bundled as `.zip`, and original-resolution images (`srcset`, Pinterest `/originals/` upgrade, optional `PNG`/`JPG` conversion).
 
 ## Requirements (any PC)
 

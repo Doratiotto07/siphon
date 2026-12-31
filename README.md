@@ -2,7 +2,17 @@
 
 [Português](README.md) | [English](README.en.md)
 
-Aplicativo desktop para **Windows** em **Go (Wails v2)** com instalador personalizado (`.exe` / `.zip` na barra lateral **Releases** do GitHub) + extensão **Manifest V3** (compatível com **Brave, Chrome, Edge, Opera e Vivaldi**) para baixar **vídeos**, **áudios** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` com escolha de **kbps**), **playlists inteiras** (`.zip`) e **imagens** em alta resolução, usando `yt-dlp` e `ffmpeg`.
+Aplicativo desktop para **Windows 64 bits (Intel e AMD)** em **Go (Wails v2)** com acelerador de downloads multi-conexão, visual em **pixel art 16-bit laranja**, instalador personalizado (`.exe` / `.zip` na barra lateral **Releases** do GitHub), atualizador automático via GitHub Releases + extensão **Manifest V3** (compatível com **Brave, Chrome, Edge, Opera e Vivaldi**) para baixar **vídeos**, **áudios** (`MP3`, `WAV`, `FLAC`, `M4A`, `OPUS` com escolha de **kbps**), **playlists inteiras** (`.zip`) e **imagens** em alta resolução, usando `yt-dlp` e `ffmpeg`.
+
+## Capturas de tela
+
+### Aplicativo Desktop (Windows x64 — PT-BR)
+
+![Siphon Desktop App — Pixel Art 16-bit (PT-BR)](docs/screenshots/desktop-pt-br.png)
+
+### Extensão do Navegador (Manifest V3 — PT-BR)
+
+![Siphon Extensao Popup — Pixel Art 16-bit (PT-BR)](docs/screenshots/extension-pt-br.png)
 
 ## Download para Windows (Releases)
 
@@ -12,7 +22,7 @@ Baixe na barra lateral direita (**Releases**) do repositório em `https://github
 - **Portátil (`.zip`):** `Siphon-v1.3.0-windows-x64-portable.zip` (Windows 64 bits — **Intel e AMD**) — extraia e execute `Siphon.exe`.
 - **Extensão (`.zip`):** `Siphon-Extension-v1.3.0.zip` — também pode ser baixada e extraída direto de dentro do aplicativo desktop.
 
-> **Importante:** o aplicativo desktop executa o motor local em Go (`127.0.0.1:8787`) e sincroniza idioma (`PT-BR` / `EN`) e configurações com o navegador. **Sem a extensão carregada no navegador, o Siphon não consegue capturar mídias das páginas.**
+> **Importante:** o aplicativo desktop executa o motor local em Go (`127.0.0.1:8787`) silenciosamente em segundo plano na bandeja do Windows e sincroniza idioma (`PT-BR` / `EN`) e configurações com o navegador. **Sem a extensão carregada no navegador, o Siphon não consegue capturar mídias das páginas.**
 
 Para compilar o instalador e os pacotes localmente no Windows:
 
@@ -22,12 +32,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1
 
 ## Recursos
 
-- **Botão direto na página (Shadow DOM):** aparece no canto superior direito de vídeos (`>= 180×120px`) e ao passar o mouse sobre imagens grandes (`>= 180×140px`).
-- **Popup completo:** campo para carregar a aba atual ou colar qualquer URL, abas com contagem real (`Todos`, `Videos`, `Audio`, `Playlists`, `Imagens`) e miniaturas `16:9`.
-- **Vídeos na melhor qualidade:** seleção automática de `bestvideo*+bestaudio/best` (com remux para `mp4` e fallback para `mkv`) ou escolha manual da resolução disponível (`2160p 4K`, `1080p`, `720p`, etc.).
-- **Áudio com formato e kbps configuráveis:** `MP3`, `WAV` (sem perda), `FLAC` (sem perda), `M4A` e `OPUS`, com taxa de bits selecionável (`Melhor VBR`, `320`, `256`, `192`, `128`, `96`, `64 kbps`).
-- **Playlists em `.zip`:** detecta playlists de vídeo ou áudio (YouTube, YouTube Music, SoundCloud, Bandcamp, etc.), baixa tudo com progresso por faixa (`Item X/Y`) e entrega um único `.zip`.
-- **Imagens em resolução original:** suporte a `srcset`, upgrade automático para `/originals/` no Pinterest (com fallback) e conversão opcional para `PNG` ou `JPG`.
+- **Visual Pixel Art 16-bit Laranja:** interface unificada no aplicativo desktop, popup da extensão e botões flutuantes nos sites, com orbe pixelado animado, gráfico de velocidade em tempo real, barras de progresso em lança, painel inspetor com rosácea de vitral de 16 pétalas, categorias clicáveis e controle rápido de banda.
+- **Acelerador de Downloads Multi-Conexão (até 16x):** fila persistente com pausa/retomada, limite de banda configurável (`MB/s`), escolha de disco/pasta e organização automática em subpastas (`Videos`, `Audio`, `Playlists`, `Images`, `Files`).
+- **Aceleração de Hardware (GPU / CPU):** detecção automática de **NVIDIA (NVENC)**, **Intel (Quick Sync)**, **AMD (AMF)** e **CPU (Intel/AMD)** com fallback seguro.
+- **Atualizador Automático (GitHub Releases):** notificação na bandeja do Windows e banner no app quando sai uma nova versão, download verificado por **SHA-256** (`SHA256SUMS.txt`) e modal automático de novidades após atualizar.
+- **Execução silenciosa em segundo plano:** bandeja nativa do Windows, opção **Iniciar com o Windows** (minimizado) e zero janelas de CMD piscando.
+- **Detecção universal em qualquer site:** captura streams reais (`HLS/M3U8`, `DASH/MPD`, `MP4`, `videoplayback`, players embutidos em iframes e Shadow DOM), com cache inteligente de 10 minutos e **MP4 compatível com WhatsApp**.
+- **Botão direto na página (Shadow DOM):** aparece em vídeos, players de áudio, ao lado do sino no YouTube e ao passar o mouse sobre imagens grandes — tudo ativável/desativável por tipo ou por site.
+- **Vídeos, Áudio (`kbps`), Playlists (`.zip`) e Imagens originais:** vídeos até `4K/2160p`, áudio em `MP3`, `WAV`, `FLAC`, `M4A` e `OPUS` (`Melhor VBR` a `64 kbps`), playlists completas em `.zip` e imagens em resolução original (`srcset`, upgrade `/originals/` no Pinterest, conversão `PNG`/`JPG`).
 
 ## Requisitos (em qualquer PC)
 
