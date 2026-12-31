@@ -680,18 +680,18 @@ func defaultChangelogForVersion(version, lang string) string {
 	if strings.EqualFold(lang, "en") {
 		return strings.Join([]string{
 			"### What's New in Siphon v" + version,
-			"- Windows 64-bit desktop app (Intel & AMD) with multi-connection download accelerator (up to 16x), bandwidth limit and persistent queue",
-			"- Hardware acceleration auto-probe for NVIDIA (NVENC), Intel (Quick Sync), AMD (AMF) and CPU fallback",
-			"- Universal video, HLS/DASH, audio and image detection across embedded players and websites",
-			"- Automatic GitHub Releases update notifications with 1-click verified installer and post-update changelog modal",
+			"- Brand-new 16-bit Gothic Pixel Art Orange UI across the Windows Desktop App, Browser Extension Popup and In-Page Overlay",
+			"- Live animated pixel-art bubbling orange orb, real-time pixelated speed sparkline, category counters and sidebar bandwidth slider",
+			"- Gothic spear-tip download progress bars and a 16-petal stained-glass orange rose-window inspector panel",
+			"- Multi-connection download accelerator (up to 16x), GPU/CPU auto-probe (NVIDIA, Intel, AMD, CPU) and verified GitHub Releases auto-updater",
 		}, "\n")
 	}
 	return strings.Join([]string{
 		"### Novidades do Siphon v" + version,
-		"- Aplicativo Desktop Windows 64 bits (Intel e AMD) com acelerador de downloads multi-conexao (ate 16x), limite de banda e fila persistente",
-		"- Deteccao automatica de aceleracao de hardware NVIDIA (NVENC), Intel (Quick Sync), AMD (AMF) e CPU",
-		"- Deteccao universal de videos, streams HLS/DASH, audios e imagens em qualquer site e players embutidos",
-		"- Notificacao automatica de atualizacoes do GitHub Releases com instalacao verificada em 1 clique e modal de novidades",
+		"- Novo design completo em Pixel Art 16-bit Laranja no Aplicativo Desktop, Popup da Extensao e botoes flutuantes nos sites",
+		"- Orbe pixelado animado com liquido laranja borbulhante, grafico de velocidade pixelado em tempo real, categorias clicaveis e controle rapido de banda na barra lateral",
+		"- Barras de progresso em formato de lanca e painel inspetor com rosacea de vitral laranja de 16 petalas",
+		"- Acelerador multi-conexao (ate 16x), deteccao automatica de GPU/CPU (NVIDIA, Intel, AMD, CPU) e atualizador automatico verificado via SHA-256",
 	}, "\n")
 }
 
