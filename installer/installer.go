@@ -18,7 +18,7 @@ import (
 
 const (
 	appName    = "Siphon"
-	appVersion = "1.2.0"
+	appVersion = "1.3.0"
 )
 
 type DriveInfo struct {

@@ -141,7 +141,23 @@ const I18N = {
     modalTitleCurrent: "Novidades desta versao",
     modalSubUpgraded: "Voce atualizou de v{from} para v{to}. Veja o que mudou:",
     modalSubAvailable: "Versao v{to} disponivel no GitHub Releases.",
-    modalSubCurrent: "Resumo das melhorias incluidas na v{to}."
+    modalSubCurrent: "Resumo das melhorias incluidas na v{to}.",
+    categoriesHeading: "CATEGORIAS",
+    catVideos: "Videos",
+    catAudio: "Audio",
+    catPlaylists: "Playlists",
+    catImages: "Imagens",
+    catFiles: "Arquivos",
+    speedLimitTitle: "LIMITE DE BANDA",
+    addLinkHeroBtn: "+ ADD LINK",
+    inspectorDetails: "DETALHES",
+    inspectorActivity: "ATIVIDADE",
+    factStatus: "STATUS:",
+    factSize: "TAMANHO:",
+    factSpeed: "VELOCIDADE:",
+    factConn: "CONEXOES:",
+    factGpu: "GPU:",
+    factFolder: "PASTA:"
   },
   en: {
     navOverview: "Overview",
@@ -285,7 +301,23 @@ const I18N = {
     modalTitleCurrent: "What's new in this version",
     modalSubUpgraded: "Upgraded from v{from} to v{to}. Here is what changed:",
     modalSubAvailable: "Version v{to} is ready on GitHub Releases.",
-    modalSubCurrent: "Highlights included in v{to}."
+    modalSubCurrent: "Highlights included in v{to}.",
+    categoriesHeading: "CATEGORIES",
+    catVideos: "Videos",
+    catAudio: "Audio",
+    catPlaylists: "Playlists",
+    catImages: "Images",
+    catFiles: "Files",
+    speedLimitTitle: "SPEED LIMIT",
+    addLinkHeroBtn: "+ ADD LINK",
+    inspectorDetails: "DETAILS",
+    inspectorActivity: "ACTIVITY",
+    factStatus: "STATUS:",
+    factSize: "SIZE:",
+    factSpeed: "SPEED:",
+    factConn: "CONN:",
+    factGpu: "GPU:",
+    factFolder: "FOLDER:"
   }
 };
 
@@ -317,6 +349,12 @@ let queueSnap = { items: [], activeCount: 0, totalSpeedBytesPerS: 0, bandwidthLi
 let drives = [];
 let hwCaps = null;
 let dlFilter = "all";
+let dlCategory = ""; // "" | video | audio | playlist | image | file
+let dlSearch = "";
+let selectedDownloadId = "";
+let speedHistory = new Array(36).fill(0);
+let orbPhase = 0;
+let orbFillRatio = 0.42;
 let lastExportDir = "";
 let latestUpdateInfo = null;
 let updateBannerDismissedFor = "";
@@ -447,6 +485,23 @@ function renderSettings() {
     mbInput.value = kbps > 0 ? String(Number((kbps / 1024).toFixed(2))) : "0";
   }
 
+  // Sync sidebar pixel speed-limit slider + toggle
+  const speedSteps = [0, 1024, 2048, 5120, 10240, 25600, 51200];
+  const sbToggle = document.getElementById("sidebar-limit-toggle");
+  const sbRange = document.getElementById("sidebar-limit-range");
+  const sbLabel = document.getElementById("sidebar-limit-label");
+  if (sbToggle) sbToggle.checked = kbps > 0;
+  if (sbRange && document.activeElement !== sbRange) {
+    let idx = 0;
+    for (let i = 0; i < speedSteps.length; i++) {
+      if (kbps >= speedSteps[i]) idx = i;
+    }
+    sbRange.value = String(idx);
+  }
+  if (sbLabel) {
+    sbLabel.textContent = kbps > 0 ? `${(kbps / 1024).toFixed(kbps % 1024 === 0 ? 0 : 1)} MB/s` : t("unlimited");
+  }
+
   const sitesList = document.getElementById("disabled-sites-list");
   sitesList.innerHTML = "";
   const sites = Array.isArray(state.disabledSites) ? state.disabledSites : [];
@@ -507,22 +562,442 @@ function stateLabel(st) {
   }
 }
 
+function createPixelKindIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "20");
+  svg.setAttribute("height", "20");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.setAttribute("aria-hidden", "true");
+  const addRect = (x, y, w, h, fill) => {
+    const r = document.createElementNS(ns, "rect");
+    r.setAttribute("x", String(x));
+    r.setAttribute("y", String(y));
+    r.setAttribute("width", String(w));
+    r.setAttribute("height", String(h));
+    r.setAttribute("fill", fill || "currentColor");
+    svg.appendChild(r);
+  };
+  const k = String(kind || "file").toLowerCase();
+  if (k === "video") {
+    addRect(1, 3, 14, 2);
+    addRect(1, 11, 14, 2);
+    addRect(1, 3, 2, 10);
+    addRect(13, 3, 2, 10);
+    const poly = document.createElementNS(ns, "polygon");
+    poly.setAttribute("points", "6,5 11,8 6,11");
+    poly.setAttribute("fill", "currentColor");
+    svg.appendChild(poly);
+  } else if (k === "audio") {
+    addRect(6, 2, 8, 2);
+    addRect(6, 2, 2, 9);
+    addRect(12, 2, 2, 8);
+    addRect(3, 10, 5, 4);
+    addRect(9, 9, 5, 4);
+  } else if (k === "playlist") {
+    addRect(2, 3, 12, 2);
+    addRect(2, 7, 9, 2);
+    addRect(2, 11, 9, 2);
+    addRect(12, 7, 2, 6, "#f97316");
+  } else if (k === "image") {
+    addRect(1, 2, 14, 2);
+    addRect(1, 12, 14, 2);
+    addRect(1, 2, 2, 12);
+    addRect(13, 2, 2, 12);
+    addRect(4, 5, 2, 2, "#ffb347");
+    addRect(3, 10, 4, 2);
+    addRect(6, 8, 4, 4);
+    addRect(10, 9, 3, 3);
+  } else {
+    addRect(3, 2, 7, 2);
+    addRect(10, 4, 3, 2);
+    addRect(3, 2, 2, 12);
+    addRect(11, 4, 2, 10);
+    addRect(3, 12, 10, 2);
+    addRect(6, 7, 4, 2, "#ffb347");
+  }
+  return svg;
+}
+
+function renderRoseWheel(percent) {
+  const svg = document.getElementById("rose-wheel-svg");
+  const pctEl = document.getElementById("insp-percent");
+  const pct = Math.min(100, Math.max(0, Number(percent) || 0));
+  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  if (!svg) return;
+
+  const ns = "http://www.w3.org/2000/svg";
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+  const cx = 90;
+  const cy = 90;
+  const petals = 16;
+  const litCount = Math.round((pct / 100) * petals);
+
+  // Outer dark-bronze gothic spiked wheel ring
+  const outerRing = document.createElementNS(ns, "circle");
+  outerRing.setAttribute("cx", String(cx));
+  outerRing.setAttribute("cy", String(cy));
+  outerRing.setAttribute("r", "76");
+  outerRing.setAttribute("fill", "#0b080c");
+  outerRing.setAttribute("stroke", "#a98661");
+  outerRing.setAttribute("stroke-width", "5");
+  svg.appendChild(outerRing);
+
+  const outerRim = document.createElementNS(ns, "circle");
+  outerRim.setAttribute("cx", String(cx));
+  outerRim.setAttribute("cy", String(cy));
+  outerRim.setAttribute("r", "80");
+  outerRim.setAttribute("fill", "none");
+  outerRim.setAttribute("stroke", "#443326");
+  outerRim.setAttribute("stroke-width", "2");
+  svg.appendChild(outerRim);
+
+  // 8 cardinal gothic pixel spikes
+  for (let s = 0; s < 8; s++) {
+    const a = (s * Math.PI) / 4 - Math.PI / 2;
+    const x1 = cx + Math.cos(a) * 78;
+    const y1 = cy + Math.sin(a) * 78;
+    const x2 = cx + Math.cos(a) * 87;
+    const y2 = cy + Math.sin(a) * 87;
+    const spike = document.createElementNS(ns, "line");
+    spike.setAttribute("x1", x1.toFixed(1));
+    spike.setAttribute("y1", y1.toFixed(1));
+    spike.setAttribute("x2", x2.toFixed(1));
+    spike.setAttribute("y2", y2.toFixed(1));
+    spike.setAttribute("stroke", "#cfa97c");
+    spike.setAttribute("stroke-width", "3");
+    svg.appendChild(spike);
+  }
+
+  // 16 faceted stained-glass jewel petals
+  for (let i = 0; i < petals; i++) {
+    const angle = (i / petals) * Math.PI * 2 - Math.PI / 2 + Math.PI / petals;
+    const isLit = i < litCount;
+    const aL = angle - (Math.PI / petals) * 0.72;
+    const aR = angle + (Math.PI / petals) * 0.72;
+    const rIn = 39;
+    const rMid = 56;
+    const rOut = 70;
+
+    const p1 = `${(cx + Math.cos(angle) * rIn).toFixed(1)},${(cy + Math.sin(angle) * rIn).toFixed(1)}`;
+    const p2 = `${(cx + Math.cos(aL) * rMid).toFixed(1)},${(cy + Math.sin(aL) * rMid).toFixed(1)}`;
+    const p3 = `${(cx + Math.cos(angle) * rOut).toFixed(1)},${(cy + Math.sin(angle) * rOut).toFixed(1)}`;
+    const p4 = `${(cx + Math.cos(aR) * rMid).toFixed(1)},${(cy + Math.sin(aR) * rMid).toFixed(1)}`;
+
+    const petal = document.createElementNS(ns, "polygon");
+    petal.setAttribute("points", `${p1} ${p2} ${p3} ${p4}`);
+    petal.setAttribute("fill", isLit ? (i % 2 === 0 ? "#f97316" : "#ff8c24") : "#1c1720");
+    petal.setAttribute("stroke", isLit ? "#ffe09e" : "#5e4636");
+    petal.setAttribute("stroke-width", isLit ? "1.6" : "1.2");
+    svg.appendChild(petal);
+
+    if (isLit) {
+      const hi = document.createElementNS(ns, "rect");
+      hi.setAttribute("x", (cx + Math.cos(angle) * (rMid - 2) - 2).toFixed(1));
+      hi.setAttribute("y", (cy + Math.sin(angle) * (rMid - 2) - 2).toFixed(1));
+      hi.setAttribute("width", "4");
+      hi.setAttribute("height", "4");
+      hi.setAttribute("fill", "#ffe09e");
+      svg.appendChild(hi);
+    }
+  }
+
+  // Inner dark obsidian core ring
+  const innerRing = document.createElementNS(ns, "circle");
+  innerRing.setAttribute("cx", String(cx));
+  innerRing.setAttribute("cy", String(cy));
+  innerRing.setAttribute("r", "34");
+  innerRing.setAttribute("fill", "#110d12");
+  innerRing.setAttribute("stroke", "#a98661");
+  innerRing.setAttribute("stroke-width", "4");
+  svg.appendChild(innerRing);
+}
+
+function drawPixelOrb() {
+  const canvas = document.getElementById("orb-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  const cx = w / 2;
+  const cy = h / 2;
+  const rInner = 16;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Fill pixel-by-pixel for authentic 16-bit dithering & crisp bronze ring
+  const fillLevelY = cy + rInner - Math.round(orbFillRatio * (rInner * 2));
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = x - cx + 0.5;
+      const dy = y - cy + 0.5;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      if (dist > 20.5 && dist <= 22.2) {
+        ctx.fillStyle = "#0b080c";
+        ctx.fillRect(x, y, 1, 1);
+      } else if (dist > 17.5 && dist <= 20.5) {
+        // Tarnished bronze gothic ring with metallic pixel shading
+        const shade = dx + dy;
+        ctx.fillStyle = shade < -6 ? "#cfa97c" : shade < 6 ? "#8c6b4f" : "#443326";
+        ctx.fillRect(x, y, 1, 1);
+      } else if (dist > 16.0 && dist <= 17.5) {
+        ctx.fillStyle = "#120d12";
+        ctx.fillRect(x, y, 1, 1);
+      } else if (dist <= 16.0) {
+        const wave = Math.round(Math.sin((x * 0.45) + orbPhase) * 1.4);
+        const surfY = fillLevelY + wave;
+        if (y < surfY) {
+          // Dark glass upper hemisphere + crisp pixel specular glint
+          const isGlint = (x >= 13 && x <= 17 && y >= 13 && y <= 16 && (x + y) < 31);
+          ctx.fillStyle = isGlint ? "#d8c5b2" : ((x + y) % 4 === 0 ? "#241d26" : "#18131b");
+          ctx.fillRect(x, y, 1, 1);
+        } else if (y === surfY || y === surfY + 1) {
+          // Bright molten amber crest
+          ctx.fillStyle = y === surfY ? "#ffe09e" : "#ffb347";
+          ctx.fillRect(x, y, 1, 1);
+        } else {
+          // Dithered fiery orange liquid depth
+          const depth = (y - surfY) / Math.max(1, (cy + rInner) - surfY);
+          const dither = (x + y) % 2 === 0;
+          if (depth < 0.35) {
+            ctx.fillStyle = dither ? "#ff8c24" : "#f97316";
+          } else if (depth < 0.72) {
+            ctx.fillStyle = dither ? "#f97316" : "#c2410c";
+          } else {
+            ctx.fillStyle = dither ? "#9a3412" : "#6b2205";
+          }
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  }
+
+  // Rising pixel bubbles inside the orange liquid
+  const b1x = 20 + Math.round(Math.sin(orbPhase * 0.7) * 3);
+  const b1y = Math.max(fillLevelY + 2, Math.min(36, 36 - Math.floor((orbPhase * 3) % 14)));
+  const b2x = 28 + Math.round(Math.cos(orbPhase * 0.9) * 2);
+  const b2y = Math.max(fillLevelY + 3, Math.min(35, 35 - Math.floor(((orbPhase + 2) * 2.5) % 12)));
+  ctx.fillStyle = "#ffe09e";
+  ctx.fillRect(b1x, b1y, 2, 2);
+  ctx.fillRect(b2x, b2y, 1, 1);
+
+  // Cardinal orange pixel gems on the bronze frame (N, S, E, W)
+  const gems = [[23, 2], [23, 44], [2, 23], [44, 23]];
+  for (const [gx, gy] of gems) {
+    ctx.fillStyle = "#0b080c";
+    ctx.fillRect(gx - 1, gy - 1, 4, 4);
+    ctx.fillStyle = "#f97316";
+    ctx.fillRect(gx, gy, 2, 2);
+    ctx.fillStyle = "#ffe09e";
+    ctx.fillRect(gx, gy, 1, 1);
+  }
+}
+
+function drawSparkline() {
+  const canvas = document.getElementById("sparkline-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.fillStyle = "#0b080c";
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle retro pixel grid
+  ctx.fillStyle = "#221a21";
+  for (let gx = 0; gx < w; gx += 12) ctx.fillRect(gx, 0, 1, h);
+  for (let gy = 0; gy < h; gy += 9) ctx.fillRect(0, gy, w, 1);
+
+  const maxVal = Math.max(1024 * 1024, ...speedHistory); // at least 1 MB/s scale
+  const stepX = w / Math.max(1, speedHistory.length - 1);
+
+  // Filled ember area beneath jagged pixel peaks
+  for (let i = 0; i < speedHistory.length; i++) {
+    const x = Math.round(i * stepX);
+    const nextX = Math.round((i + 1) * stepX);
+    const ratio = Math.min(1, Math.max(0, speedHistory[i] / maxVal));
+    const y = Math.max(3, Math.min(h - 3, h - 3 - Math.round(ratio * (h - 7))));
+    const barW = Math.max(2, nextX - x);
+
+    for (let py = y; py < h - 1; py += 2) {
+      ctx.fillStyle = py < y + 4 ? "rgba(249, 115, 22, 0.42)" : "rgba(194, 65, 12, 0.22)";
+      ctx.fillRect(x, py, barW, 1);
+    }
+    ctx.fillStyle = "#ff8c24";
+    ctx.fillRect(x, y, barW, 2);
+    if (ratio > 0.05) {
+      ctx.fillStyle = "#ffe09e";
+      ctx.fillRect(x, y, Math.min(2, barW), 1);
+    }
+  }
+}
+
+function activeHardwareLabel() {
+  const pref = (state.videoEncoder || "auto").toUpperCase();
+  if (hwCaps && Array.isArray(hwCaps.encoders)) {
+    const chosen = hwCaps.encoders.find((e) => e.id === state.videoEncoder && e.available)
+      || hwCaps.encoders.find((e) => e.available && e.id !== "cpu")
+      || hwCaps.encoders.find((e) => e.available);
+    if (chosen) return chosen.id.toUpperCase() + " / X64";
+  }
+  return pref === "AUTO" ? "GPU / X64" : `${pref} / X64`;
+}
+
+function renderInspector(allItems) {
+  let target = allItems.find((it) => it.id === selectedDownloadId);
+  if (!target) {
+    target = allItems.find((it) => it.state === "downloading" || it.state === "merging")
+      || allItems[0]
+      || null;
+    if (target) selectedDownloadId = target.id;
+  }
+
+  const titleEl = document.getElementById("insp-title");
+  const statusEl = document.getElementById("insp-status");
+  const sizeEl = document.getElementById("insp-size");
+  const speedEl = document.getElementById("insp-speed");
+  const connsEl = document.getElementById("insp-conns");
+  const gpuEl = document.getElementById("insp-gpu");
+  const folderEl = document.getElementById("insp-folder");
+  const actEl = document.getElementById("insp-activity");
+
+  if (!target) {
+    if (titleEl) titleEl.textContent = "SIPHON ENGINE";
+    renderRoseWheel(0);
+    if (statusEl) statusEl.textContent = t("online").toUpperCase();
+    if (sizeEl) sizeEl.textContent = "--";
+    if (speedEl) speedEl.textContent = "0.0 MB/S";
+    if (connsEl) connsEl.textContent = `${state.connectionsPerDownload || 8}X`;
+    if (gpuEl) gpuEl.textContent = activeHardwareLabel();
+    if (folderEl) folderEl.textContent = state.downloadDir || queueSnap.downloadDir || "--";
+    if (actEl) {
+      actEl.textContent = state.language === "en"
+        ? "Ready to accelerate video, audio, playlist and image downloads."
+        : "Pronto para acelerar videos, audios, playlists e imagens.";
+    }
+    return;
+  }
+
+  const pct = Math.min(100, Math.max(0, Number(target.percent) || 0));
+  if (titleEl) {
+    titleEl.textContent = target.filename || target.title || target.url;
+    titleEl.title = target.finalPath || target.url;
+  }
+  renderRoseWheel(pct);
+  if (statusEl) statusEl.textContent = stateLabel(target.state).toUpperCase();
+  if (sizeEl) {
+    sizeEl.textContent = target.totalBytes > 0
+      ? `${formatBytes(target.downloadedBytes)} / ${formatBytes(target.totalBytes)}`
+      : (target.downloadedBytes > 0 ? formatBytes(target.downloadedBytes) : "--");
+  }
+  if (speedEl) speedEl.textContent = target.speedText ? target.speedText.toUpperCase() : "0.0 MB/S";
+  if (connsEl) connsEl.textContent = `${target.connections || state.connectionsPerDownload || 8}X`;
+  if (gpuEl) gpuEl.textContent = activeHardwareLabel();
+  if (folderEl) {
+    folderEl.textContent = target.targetDir || state.downloadDir || "--";
+    folderEl.title = target.finalPath || target.targetDir || "";
+  }
+  if (actEl) {
+    if (target.error) {
+      actEl.textContent = target.error;
+    } else if (target.state === "completed") {
+      actEl.textContent = state.language === "en"
+        ? `Saved cleanly to ${target.finalPath || target.targetDir}.`
+        : `Salvo com sucesso em ${target.finalPath || target.targetDir}.`;
+    } else if (target.state === "downloading") {
+      actEl.textContent = state.language === "en"
+        ? `Accelerating ${target.connections || 8} streams at ${target.speedText || "full speed"}.`
+        : `Acelerando ${target.connections || 8} conexoes em ${target.speedText || "velocidade maxima"}.`;
+    } else {
+      actEl.textContent = `${stateLabel(target.state)} · ${(target.source || "desktop").toUpperCase()}`;
+    }
+  }
+}
+
 function renderDownloads() {
+  const allItems = Array.isArray(queueSnap.items) ? queueSnap.items : [];
   const badge = document.getElementById("nav-dl-badge");
   const activeCount = Number(queueSnap.activeCount) || 0;
   badge.hidden = activeCount <= 0;
   badge.textContent = String(activeCount);
 
-  document.getElementById("dl-speed-badge").textContent = formatSpeed(queueSnap.totalSpeedBytesPerS);
-  document.getElementById("dl-limit-badge").textContent = formatLimitBadge(queueSnap.bandwidthLimitKBps);
+  // Update category counts in left sidebar
+  const counts = { video: 0, audio: 0, playlist: 0, image: 0, file: 0 };
+  let queuedCount = 0;
+  let pctSum = 0;
+  let activeForPct = 0;
+  for (const it of allItems) {
+    const k = String(it.kind || "file").toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(counts, k)) counts[k] += 1;
+    else counts.file += 1;
+    if (it.state === "queued") queuedCount += 1;
+    if (it.state === "downloading" || it.state === "merging") {
+      pctSum += Math.min(100, Math.max(0, Number(it.percent) || 0));
+      activeForPct += 1;
+    }
+  }
+  for (const k of Object.keys(counts)) {
+    const el = document.getElementById(`cat-count-${k}`);
+    if (el) el.textContent = String(counts[k]);
+  }
+  for (const cBtn of document.querySelectorAll(".cat-item")) {
+    cBtn.classList.toggle("is-active", Boolean(dlCategory) && cBtn.dataset.cat === dlCategory);
+  }
+
+  // Hero speed readout + sparkline sample + orb fill
+  const bps = Number(queueSnap.totalSpeedBytesPerS) || 0;
+  const speedNumEl = document.getElementById("dl-speed-badge");
+  const speedUnitEl = document.getElementById("dl-speed-unit");
+  if (bps >= 1024 * 1024) {
+    if (speedNumEl) speedNumEl.textContent = (bps / (1024 * 1024)).toFixed(1);
+    if (speedUnitEl) speedUnitEl.textContent = "MB/S";
+  } else if (bps >= 1024) {
+    if (speedNumEl) speedNumEl.textContent = (bps / 1024).toFixed(0);
+    if (speedUnitEl) speedUnitEl.textContent = "KB/S";
+  } else {
+    if (speedNumEl) speedNumEl.textContent = "0.0";
+    if (speedUnitEl) speedUnitEl.textContent = "MB/S";
+  }
+
+  const metaEl = document.getElementById("hero-queue-meta");
+  if (metaEl) {
+    metaEl.textContent = state.language === "en"
+      ? `${activeCount} active · ${queuedCount} queued · ${allItems.length} total`
+      : `${activeCount} ativos · ${queuedCount} na fila · ${allItems.length} no total`;
+  }
+
+  speedHistory.push(bps);
+  if (speedHistory.length > 36) speedHistory.shift();
+  drawSparkline();
+
+  orbFillRatio = activeForPct > 0
+    ? Math.max(0.18, Math.min(0.92, (pctSum / activeForPct) / 100))
+    : (allItems.some((it) => it.state === "completed") ? 0.62 : 0.42);
+  drawPixelOrb();
+
+  const limitEl = document.getElementById("dl-limit-badge");
+  if (limitEl) limitEl.textContent = formatLimitBadge(queueSnap.bandwidthLimitKBps);
   if (queueSnap.downloadDir) {
     document.getElementById("dl-dest-path").textContent = queueSnap.downloadDir;
   }
 
+  renderInspector(allItems);
+
   const list = document.getElementById("downloads-list");
   list.innerHTML = "";
-  const allItems = Array.isArray(queueSnap.items) ? queueSnap.items : [];
+  const query = dlSearch.trim().toLowerCase();
   const filtered = allItems.filter((it) => {
+    if (dlCategory && String(it.kind || "file").toLowerCase() !== dlCategory) return false;
+    if (query) {
+      const hay = `${it.filename || ""} ${it.title || ""} ${it.url || ""}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
     if (dlFilter === "all") return true;
     if (dlFilter === "active") return it.state === "downloading" || it.state === "queued" || it.state === "merging";
     if (dlFilter === "paused") return it.state === "paused";
@@ -540,67 +1015,82 @@ function renderDownloads() {
   }
 
   for (const it of filtered) {
+    const pct = Math.min(100, Math.max(0, Number(it.percent) || 0));
+    const isDone = it.state === "completed";
+
     const card = document.createElement("article");
-    card.className = "dl-card";
+    card.className = "dl-card" + (it.id === selectedDownloadId ? " is-selected" : "");
+    card.addEventListener("click", (e) => {
+      if (e.target && e.target.closest("button")) return;
+      selectedDownloadId = it.id;
+      renderDownloads();
+    });
+
+    const badgeFrame = document.createElement("div");
+    badgeFrame.className = "dl-badge-frame" + (isDone ? " is-done" : "");
+    badgeFrame.appendChild(createPixelKindIcon(it.kind));
+
+    const mainCol = document.createElement("div");
+    mainCol.className = "dl-card-main";
 
     const top = document.createElement("div");
     top.className = "dl-card-top";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "dl-card-title-wrap";
     const title = document.createElement("div");
     title.className = "dl-card-title";
     title.textContent = it.filename || it.title || it.url;
     title.title = it.finalPath || it.url;
 
-    const sub = document.createElement("div");
-    sub.className = "dl-card-sub";
-    const kindTag = document.createElement("span");
-    kindTag.className = "tag-mini";
-    kindTag.textContent = it.kind || "file";
-    const srcTag = document.createElement("span");
-    srcTag.className = "tag-mini" + (it.source === "extension" ? " is-accent" : "");
-    srcTag.textContent = it.source || "desktop";
-    const connTag = document.createElement("span");
-    connTag.className = "tag-mini";
-    connTag.textContent = `${it.connections || 1}x`;
-    const stateSpan = document.createElement("span");
-    stateSpan.textContent = stateLabel(it.state);
-    sub.append(kindTag, srcTag, connTag, stateSpan);
-    titleWrap.append(title, sub);
+    const topRight = document.createElement("div");
+    topRight.className = "dl-card-top-right";
+    const rightMeta = document.createElement("span");
+    if (isDone) {
+      rightMeta.textContent = `DONE · ${formatBytes(it.totalBytes || it.downloadedBytes)}`;
+    } else if (it.speedText) {
+      rightMeta.textContent = `${it.speedText.toUpperCase()} · ${it.connections || 1}X`;
+    } else {
+      rightMeta.textContent = `${stateLabel(it.state).toUpperCase()} · ${it.connections || 1}X`;
+    }
+    topRight.appendChild(rightMeta);
+    top.append(title, topRight);
 
-    const pctPill = document.createElement("span");
-    pctPill.className = "pill" + (it.state === "completed" ? " is-ok" : it.state === "failed" ? " is-err" : "");
-    pctPill.textContent = `${Math.min(100, Math.max(0, Number(it.percent) || 0)).toFixed(1)}%`;
-    top.append(titleWrap, pctPill);
+    const spearRow = document.createElement("div");
+    spearRow.className = "dl-spear-row";
+    const pctLabel = document.createElement("span");
+    pctLabel.className = "dl-pct-label" + (isDone ? " is-done" : "");
+    pctLabel.textContent = `${Math.round(pct)}%`;
 
     const track = document.createElement("div");
     track.className = "dl-progress-track";
     const fill = document.createElement("div");
     fill.className = "dl-progress-fill";
-    if (it.state === "completed") fill.classList.add("is-done");
+    if (pct <= 0.2) fill.classList.add("is-zero");
+    if (isDone) fill.classList.add("is-done");
     else if (it.state === "failed") fill.classList.add("is-err");
     else if (it.state === "paused") fill.classList.add("is-paused");
-    fill.style.width = `${Math.min(100, Math.max(0, Number(it.percent) || 0)).toFixed(1)}%`;
+    fill.style.width = `${pct.toFixed(1)}%`;
     track.appendChild(fill);
+    spearRow.append(pctLabel, track);
 
     const foot = document.createElement("div");
     foot.className = "dl-card-foot";
-    const metaParts = [];
+    const metaParts = [stateLabel(it.state)];
     if (it.totalBytes > 0) metaParts.push(`${formatBytes(it.downloadedBytes)} / ${formatBytes(it.totalBytes)}`);
     else if (it.downloadedBytes > 0) metaParts.push(formatBytes(it.downloadedBytes));
-    if (it.speedText) metaParts.push(it.speedText);
     if (it.etaText) metaParts.push(`ETA ${it.etaText}`);
     const meta = document.createElement("span");
-    meta.textContent = metaParts.join(" · ") || it.targetDir || "";
+    meta.textContent = metaParts.join(" · ");
 
     const actions = document.createElement("div");
     actions.className = "dl-card-actions";
     const mkBtn = (label, fn) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn btn-secondary btn-sm";
+      b.className = "btn btn-secondary btn-xs";
       b.textContent = label;
-      b.addEventListener("click", fn);
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        fn();
+      });
       return b;
     };
 
@@ -611,7 +1101,7 @@ function renderDownloads() {
     } else if (it.state === "failed" || it.state === "canceled") {
       actions.appendChild(mkBtn(t("retry"), () => api && api.RetryDownload(it.id)));
     }
-    if (it.state === "completed" && it.finalPath) {
+    if (isDone && it.finalPath) {
       actions.appendChild(mkBtn(t("openFile"), () => api && api.OpenFileInOS(it.finalPath)));
     }
     if (it.finalPath || it.targetDir) {
@@ -620,13 +1110,15 @@ function renderDownloads() {
     actions.appendChild(mkBtn(t("remove"), () => api && api.RemoveDownload(it.id, false)));
     foot.append(meta, actions);
 
-    card.append(top, track, foot);
+    mainCol.append(top, spearRow, foot);
     if (it.error) {
       const errEl = document.createElement("div");
       errEl.className = "dl-err-msg";
       errEl.textContent = it.error;
-      card.appendChild(errEl);
+      mainCol.appendChild(errEl);
     }
+
+    card.append(badgeFrame, mainCol);
     list.appendChild(card);
   }
 }
@@ -984,7 +1476,7 @@ function openChangelogModal(mode, data) {
   const installBtn = document.getElementById("changelog-install-btn");
   const bodyEl = document.getElementById("changelog-body");
 
-  const ver = data.version || data.latestVersion || "1.2.0";
+  const ver = data.version || data.latestVersion || "1.3.0";
   const fromVer = data.fromVersion || "";
 
   if (mode === "post-update") {
@@ -1042,7 +1534,7 @@ function renderUpdateBanner() {
   if (dot) dot.hidden = !hasUpdate;
 
   if (settingsTitle) {
-    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.2.0"}`;
+    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.0"}`;
   }
   if (settingsDesc) {
     if (latestUpdateInfo.error) {
@@ -1200,6 +1692,79 @@ document.addEventListener("keydown", (e) => {
     void closeChangelogModal();
   }
 });
+
+// Category shortcuts, search, hero actions, sidebar speed-limit slider & orb animation
+for (const cBtn of document.querySelectorAll(".cat-item")) {
+  cBtn.addEventListener("click", () => {
+    const nextCat = cBtn.dataset.cat || "";
+    dlCategory = dlCategory === nextCat ? "" : nextCat;
+    switchView("downloads");
+    renderDownloads();
+  });
+}
+
+const dlSearchInput = document.getElementById("dl-search-input");
+if (dlSearchInput) {
+  dlSearchInput.addEventListener("input", (e) => {
+    dlSearch = e.target.value || "";
+    renderDownloads();
+  });
+}
+
+const heroAddBtn = document.getElementById("hero-add-link-btn");
+if (heroAddBtn) {
+  heroAddBtn.addEventListener("click", () => {
+    const urlInput = document.getElementById("enqueue-url");
+    if (urlInput) {
+      urlInput.focus();
+      urlInput.select();
+    }
+  });
+}
+
+const heroPauseToggle = document.getElementById("hero-pause-toggle-btn");
+if (heroPauseToggle) {
+  heroPauseToggle.addEventListener("click", () => {
+    if (!api) return;
+    if ((Number(queueSnap.activeCount) || 0) > 0) {
+      api.PauseAllDownloads();
+    } else {
+      api.ResumeAllDownloads();
+    }
+  });
+}
+
+const inspClearBtn = document.getElementById("insp-clear-btn");
+if (inspClearBtn) {
+  inspClearBtn.addEventListener("click", () => {
+    selectedDownloadId = "";
+    renderInspector([]);
+  });
+}
+
+const speedStepValues = [0, 1024, 2048, 5120, 10240, 25600, 51200];
+const sbLimitToggle = document.getElementById("sidebar-limit-toggle");
+const sbLimitRange = document.getElementById("sidebar-limit-range");
+if (sbLimitToggle) {
+  sbLimitToggle.addEventListener("change", (e) => {
+    const nextKbps = e.target.checked ? (speedStepValues[Number(sbLimitRange && sbLimitRange.value) || 3] || 5120) : 0;
+    void savePatch({ bandwidthLimitKBps: nextKbps });
+  });
+}
+if (sbLimitRange) {
+  sbLimitRange.addEventListener("change", (e) => {
+    const idx = Math.max(0, Math.min(speedStepValues.length - 1, Number(e.target.value) || 0));
+    void savePatch({ bandwidthLimitKBps: speedStepValues[idx] });
+  });
+}
+
+drawPixelOrb();
+drawSparkline();
+renderRoseWheel(0);
+setInterval(() => {
+  orbPhase += 0.35;
+  drawPixelOrb();
+}, 240);
 
 void refreshAll().then(() => void checkPostUpdateOnce());
 setInterval(() => void refreshAll(), 5000);

@@ -203,7 +203,7 @@
   const OVERLAY_CSS = `
     :host {
       all: initial;
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-family: "Cascadia Mono", "Consolas", "Lucida Console", monospace;
     }
     *, *::before, *::after {
       box-sizing: border-box;
@@ -225,25 +225,26 @@
       height: 36px;
       padding: 0;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: #161a20;
-      color: #f97316;
+      border: 2px solid #a98661;
+      background: #181319;
+      color: #ff8c24;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+      box-shadow: inset 0 0 0 2px #0b080c, 0 2px 0 #0b080c;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
     }
     .vg-yt-trigger:hover {
       background: #f97316;
-      border-color: #f97316;
-      color: #111317;
+      border-color: #ffe09e;
+      color: #160a03;
     }
     .vg-yt-trigger:active {
-      transform: scale(0.95);
+      transform: translate(1px, 1px);
     }
     .vg-yt-trigger:focus-visible {
-      outline: 2px solid #f97316;
+      outline: 2px solid #ffb347;
       outline-offset: 2px;
     }
     .vg-yt-trigger svg {
@@ -258,27 +259,28 @@
       gap: 6px;
       height: 28px;
       padding: 0 10px 0 7px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(15, 17, 21, 0.92);
-      color: #f3f4f6;
-      font-size: 11.5px;
-      font-weight: 600;
+      border-radius: 0;
+      border: 2px solid #a98661;
+      background: #181319;
+      color: #ffe09e;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
       line-height: 1;
       cursor: pointer;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
-      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+      box-shadow: inset 0 0 0 1px #0b080c, 2px 2px 0 #0b080c;
     }
     .vg-trigger:hover {
-      background: #f97316;
-      border-color: #f97316;
-      color: #111317;
+      background: linear-gradient(180deg, #ff8c24 0%, #f97316 55%, #c2410c 100%);
+      border-color: #ffe09e;
+      color: #160a03;
     }
     .vg-trigger:active {
-      transform: scale(0.97);
+      transform: translate(1px, 1px);
     }
     .vg-trigger:focus-visible {
-      outline: 2px solid #f97316;
+      outline: 2px solid #ffb347;
       outline-offset: 2px;
     }
     .vg-dot {
@@ -291,17 +293,17 @@
       pointer-events: auto;
       position: fixed;
       z-index: 2147483645;
-      width: 340px;
+      width: 344px;
       max-width: calc(100vw - 24px);
       max-height: min(520px, calc(100vh - 24px));
       overflow-y: auto;
-      border-radius: 10px;
-      border: 1px solid #262d38;
-      background: #0f1115;
-      color: #f3f4f6;
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+      border-radius: 0;
+      border: 3px solid #76583f;
+      background: #110d12;
+      color: #f5e9da;
+      box-shadow: inset 0 0 0 2px #0b080c, 4px 4px 0 rgba(0, 0, 0, 0.85);
       padding: 12px;
-      font-size: 12.5px;
+      font-size: 12px;
       line-height: 1.4;
     }
     .vg-panel-head {
@@ -309,14 +311,17 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-bottom: 9px;
+      padding-bottom: 8px;
       margin-bottom: 10px;
-      border-bottom: 1px solid #262d38;
+      border-bottom: 2px solid #443326;
     }
     .vg-panel-title {
       font-size: 13px;
-      font-weight: 700;
-      color: #f3f4f6;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: #ffe09e;
+      text-shadow: 2px 2px 0 #0b080c;
       display: flex;
       align-items: center;
       gap: 7px;
@@ -329,12 +334,12 @@
     .vg-icon-btn {
       width: 26px;
       height: 26px;
-      border-radius: 7px;
-      border: 1px solid #262d38;
-      background: #161a20;
-      color: #b4becc;
-      font-size: 13px;
-      font-weight: 600;
+      border-radius: 0;
+      border: 2px solid #443326;
+      background: #181319;
+      color: #cfa97c;
+      font-size: 12px;
+      font-weight: 800;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -343,47 +348,45 @@
     .vg-mute-btn {
       height: 26px;
       padding: 0 8px;
-      border-radius: 7px;
-      border: 1px solid #262d38;
-      background: #161a20;
-      color: #b4becc;
-      font-size: 10.5px;
-      font-weight: 600;
+      border-radius: 0;
+      border: 2px solid #443326;
+      background: #181319;
+      color: #cbb9a4;
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
       cursor: pointer;
       white-space: nowrap;
     }
-    .vg-mute-btn:hover {
-      background: #222832;
-      border-color: #374151;
-      color: #f3f4f6;
-    }
+    .vg-mute-btn:hover,
     .vg-icon-btn:hover {
-      background: #222832;
-      border-color: #374151;
-      color: #f3f4f6;
+      background: #2c211d;
+      border-color: #a98661;
+      color: #ffe09e;
     }
     .vg-icon-btn:focus-visible,
     .vg-mute-btn:focus-visible {
-      outline: 2px solid #f97316;
+      outline: 2px solid #ffb347;
       outline-offset: 2px;
     }
     .vg-state {
-      padding: 14px 10px;
-      border-radius: 7px;
-      border: 1px solid #262d38;
-      background: #161a20;
+      padding: 13px 10px;
+      border-radius: 0;
+      border: 2px solid #443326;
+      background: #181319;
       text-align: center;
-      color: #b4becc;
+      color: #cbb9a4;
+      font-family: "Segoe UI", system-ui, sans-serif;
       font-size: 12px;
     }
     .vg-state-err {
-      border-color: rgba(239, 68, 68, 0.42);
-      background: rgba(239, 68, 68, 0.14);
-      color: #fecaca;
+      border-color: #f43f5e;
+      background: #32121a;
+      color: #fecdd3;
     }
     .vg-state code {
-      color: #fff;
-      font-family: Consolas, monospace;
+      color: #ffe09e;
+      font-family: "Cascadia Mono", Consolas, monospace;
       font-size: 11px;
     }
     .vg-list {
@@ -392,21 +395,22 @@
       gap: 10px;
     }
     .vg-card {
-      border: 1px solid #262d38;
-      border-radius: 10px;
-      background: #161a20;
+      border: 2px solid #76583f;
+      border-radius: 0;
+      background: #181319;
+      box-shadow: inset 0 0 0 1px #0b080c, 2px 2px 0 #0b080c;
       overflow: hidden;
     }
     .vg-thumb-wrap {
       position: relative;
       width: 100%;
       aspect-ratio: 16 / 9;
-      background: #090b0e;
-      border-bottom: 1px solid #262d38;
+      background: #0b080c;
+      border-bottom: 2px solid #443326;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #7f8b9c;
+      color: #8f7e6e;
       font-size: 11.5px;
       overflow: hidden;
     }
@@ -424,40 +428,44 @@
       top: 7px;
       left: 7px;
       padding: 2px 6px;
-      border-radius: 7px;
-      background: rgba(15, 17, 21, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      color: #f9fafb;
-      font-size: 10.5px;
-      font-weight: 700;
+      border-radius: 0;
+      background: #0b080c;
+      border: 2px solid #76583f;
+      color: #ffe09e;
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
     }
     .vg-badge-drm {
-      background: rgba(153, 27, 27, 0.92);
-      border-color: rgba(248, 113, 113, 0.45);
+      background: #32121a;
+      border-color: #f43f5e;
+      color: #fecdd3;
     }
     .vg-duration {
       position: absolute;
       right: 7px;
       bottom: 7px;
       padding: 2px 5px;
-      border-radius: 7px;
-      background: rgba(15, 17, 21, 0.9);
-      color: #f3f4f6;
-      font-size: 10.5px;
-      font-weight: 600;
+      border-radius: 0;
+      background: #0b080c;
+      border: 1px solid #443326;
+      color: #f5e9da;
+      font-size: 10px;
+      font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
     .vg-card-body {
-      padding: 10px 10px 11px;
+      padding: 10px;
       display: flex;
       flex-direction: column;
       gap: 7px;
     }
     .vg-video-title {
       margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
       font-size: 12.5px;
-      font-weight: 600;
-      color: #f3f4f6;
+      font-weight: 700;
+      color: #f5e9da;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
@@ -465,33 +473,35 @@
     }
     .vg-meta {
       font-size: 11px;
-      color: #b4becc;
+      color: #cfa97c;
     }
     .vg-note {
       margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
       font-size: 11px;
-      color: #fca5a5;
+      color: #fecdd3;
     }
     .vg-label {
       display: block;
-      font-size: 11px;
-      font-weight: 600;
-      color: #b4becc;
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: #cfa97c;
       margin-bottom: 3px;
     }
     .vg-select {
       width: 100%;
       height: 32px;
       padding: 0 8px;
-      border-radius: 7px;
-      border: 1px solid #262d38;
-      background: #0f1115;
-      color: #f3f4f6;
-      font-size: 12px;
+      border-radius: 0;
+      border: 2px solid #443326;
+      background: #0b080c;
+      color: #f5e9da;
+      font-size: 11.5px;
       cursor: pointer;
     }
     .vg-select:focus-visible {
-      outline: 2px solid #f97316;
+      outline: 2px solid #ffb347;
       outline-offset: 1px;
     }
     .vg-actions {
@@ -500,47 +510,51 @@
     }
     .vg-btn {
       flex: 1;
-      height: 33px;
-      padding: 0 11px;
-      border: 1px solid transparent;
-      border-radius: 7px;
-      font-size: 12px;
-      font-weight: 600;
+      height: 32px;
+      padding: 0 10px;
+      border: 2px solid #76583f;
+      border-radius: 0;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
       cursor: pointer;
       white-space: nowrap;
+      box-shadow: 2px 2px 0 #0b080c;
     }
     .vg-btn:disabled {
       cursor: not-allowed;
-      opacity: 0.52;
+      opacity: 0.45;
     }
     .vg-btn:focus-visible {
-      outline: 2px solid #f97316;
+      outline: 2px solid #ffb347;
       outline-offset: 2px;
     }
     .vg-btn-primary {
-      background: #f97316;
-      color: #111317;
+      background: linear-gradient(180deg, #ff8c24 0%, #f97316 55%, #c2410c 100%);
+      border-color: #ffe09e;
+      color: #160a03;
     }
     .vg-btn-primary:hover:not(:disabled) {
-      background: #fb923c;
+      background: linear-gradient(180deg, #ffb347 0%, #ff8c24 55%, #f97316 100%);
     }
     .vg-btn-secondary {
       flex: 0 0 auto;
-      background: #1c2129;
-      border-color: #374151;
-      color: #f3f4f6;
+      background: #231b1a;
+      border-color: #76583f;
+      color: #f5e9da;
     }
     .vg-btn-secondary:hover:not(:disabled) {
-      background: #222832;
+      background: #30241f;
+      color: #ffe09e;
     }
     .vg-btn-cancel {
       flex: 0 0 auto;
-      background: rgba(239, 68, 68, 0.14);
-      border-color: rgba(239, 68, 68, 0.42);
-      color: #fca5a5;
+      background: #32121a;
+      border-color: #f43f5e;
+      color: #fecdd3;
     }
     .vg-btn-cancel:hover:not(:disabled) {
-      background: rgba(239, 68, 68, 0.24);
+      background: #4c1724;
     }
     .vg-progress {
       display: flex;
@@ -549,16 +563,17 @@
     }
     .vg-track {
       width: 100%;
-      height: 5px;
-      border-radius: 999px;
-      background: #222832;
+      height: 10px;
+      border-radius: 0;
+      background: #0b080c;
+      border: 2px solid #443326;
       overflow: hidden;
     }
     .vg-fill {
       height: 100%;
       width: 0%;
-      background: #f97316;
-      transition: width 160ms linear;
+      background: linear-gradient(180deg, #ffe09e 0%, #f97316 50%, #c2410c 100%);
+      transition: width 140ms linear;
     }
     .vg-prog-row {
       display: flex;

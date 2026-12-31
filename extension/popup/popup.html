@@ -9,12 +9,15 @@
 <body>
   <header class="header">
     <div class="brand">
-      <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="2" y="4" width="20" height="16" rx="4" fill="#f97316"/>
-        <path d="M10 8.5L16 12L10 15.5V8.5Z" fill="#111317"/>
+      <span class="px-gem" aria-hidden="true"></span>
+      <svg class="brand-mark" width="22" height="22" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+        <rect x="1" y="2" width="14" height="12" fill="#f97316"/>
+        <rect x="1" y="2" width="14" height="2" fill="#ffe09e"/>
+        <rect x="1" y="12" width="14" height="2" fill="#9a3412"/>
+        <polygon points="6,5 12,8 6,11" fill="#140c08"/>
       </svg>
       <div class="brand-copy">
-        <h1>Siphon</h1>
+        <h1>SIPHON</h1>
         <span id="backend-status" class="status-pill status-checking" role="status" aria-live="polite">
           Verificando
         </span>
@@ -31,9 +34,13 @@
         aria-expanded="false"
         aria-controls="settings-view"
       >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"/>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        <svg width="15" height="15" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="6" y="1" width="4" height="2" fill="currentColor"/>
+          <rect x="6" y="13" width="4" height="2" fill="currentColor"/>
+          <rect x="1" y="6" width="2" height="4" fill="currentColor"/>
+          <rect x="13" y="6" width="2" height="4" fill="currentColor"/>
+          <rect x="3" y="3" width="10" height="10" fill="currentColor"/>
+          <rect x="6" y="6" width="4" height="4" fill="#181319"/>
         </svg>
       </button>
 
@@ -45,9 +52,11 @@
         aria-label="Desativar extensao"
         aria-pressed="true"
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 2v10"/>
-          <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+        <svg width="13" height="13" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="7" y="1" width="2" height="6" fill="currentColor"/>
+          <rect x="3" y="4" width="2" height="7" fill="currentColor"/>
+          <rect x="11" y="4" width="2" height="7" fill="currentColor"/>
+          <rect x="5" y="11" width="6" height="2" fill="currentColor"/>
         </svg>
         <span id="power-toggle-label">Ativo</span>
       </button>
@@ -115,10 +124,12 @@
 
         <div id="state-empty" class="state-box">
           <div class="empty-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-              <polyline points="7 10 12 15 17 10"/>
-              <line x1="12" y1="15" x2="12" y2="3"/>
+            <svg width="20" height="20" viewBox="0 0 16 16" shape-rendering="crispEdges">
+              <rect x="6" y="1" width="4" height="6" fill="currentColor"/>
+              <rect x="3" y="6" width="10" height="2" fill="currentColor"/>
+              <rect x="5" y="8" width="6" height="2" fill="currentColor"/>
+              <rect x="7" y="10" width="2" height="1" fill="currentColor"/>
+              <rect x="2" y="12" width="12" height="2" fill="currentColor"/>
             </svg>
           </div>
           <p class="state-title">Pronto para identificar midias</p>
