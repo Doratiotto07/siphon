@@ -654,10 +654,10 @@ func extractNamedBinariesFromZip(zipPath, destDir string, wanted []string) error
 			_ = rc.Close()
 			return err
 		}
-		written, copyErr := io.Copy(dst, io.LimitReader(rc, maxSingleBinarySize+1))
+		written, copyErr := io.CopyN(dst, rc, maxSingleBinarySize+1)
 		_ = rc.Close()
 		closeErr := dst.Close()
-		if copyErr != nil {
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 			_ = root.Remove(tmpName)
 			return copyErr
 		}
@@ -702,9 +702,9 @@ func atomicInstallBinaryFromFile(srcPath, destDir, targetName string) error {
 	if err != nil {
 		return err
 	}
-	written, copyErr := io.Copy(dst, io.LimitReader(src, maxSingleBinarySize+1))
+	written, copyErr := io.CopyN(dst, src, maxSingleBinarySize+1)
 	closeErr := dst.Close()
-	if copyErr != nil {
+	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 		_ = root.Remove(tmpName)
 		return copyErr
 	}
