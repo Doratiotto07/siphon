@@ -807,6 +807,20 @@
           node = node.parentElement;
         }
       }
+      const isYT = host === "youtube.com" || host.endsWith(".youtube.com");
+      if (isYT && !/^\/(watch|shorts\/|live\/)/i.test(parsed.pathname) && el) {
+        let node = el;
+        for (let i = 0; i < 12 && node && node !== document.body; i++) {
+          const link = node.querySelector && node.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
+          if (link) {
+            const href = link.getAttribute("href") || "";
+            if (/(\/watch\?[^#]*v=|\/shorts\/[^/?#]+)/i.test(href)) {
+              return new URL(href, window.location.origin).href;
+            }
+          }
+          node = node.parentElement;
+        }
+      }
     } catch {
       // Fallback to current URL.
     }

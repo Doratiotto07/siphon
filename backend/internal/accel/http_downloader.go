@@ -29,11 +29,12 @@ const (
 )
 
 var (
-	ErrHTMLPage   = errors.New("url points to an HTML webpage, not a direct downloadable file")
-	invalidNameRe = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
-	multiSpaceRe  = regexp.MustCompile(`\s+`)
-	safeExtRe     = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
-	reservedNames = map[string]struct{}{
+	ErrHTMLPage       = errors.New("url points to an HTML webpage, not a direct downloadable file")
+	ErrNonMediaStream = errors.New("url returned a YouTube UMP/SABR control stream instead of a playable media file")
+	invalidNameRe     = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
+	multiSpaceRe      = regexp.MustCompile(`\s+`)
+	safeExtRe         = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
+	reservedNames     = map[string]struct{}{
 		"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
 		"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
 		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
@@ -608,6 +609,9 @@ func (d *Downloader) probe(ctx context.Context, rawURL, referer, customUA, prefe
 	}
 
 	ctLower := strings.ToLower(contentType)
+	if strings.Contains(ctLower, "application/vnd.yt-ump") {
+		return info, "", ErrNonMediaStream
+	}
 	if (strings.Contains(ctLower, "text/html") || strings.Contains(ctLower, "application/xhtml+xml")) &&
 		!strings.HasSuffix(strings.ToLower(strings.TrimSpace(preferredName)), ".html") &&
 		!strings.HasSuffix(strings.ToLower(strings.TrimSpace(preferredName)), ".htm") {

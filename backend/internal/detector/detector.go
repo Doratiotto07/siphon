@@ -85,6 +85,7 @@ type Service struct {
 	ytdlpBin   string
 	ffmpegBin  string
 	ffprobeBin string
+	nodeBin    string
 	thumbDir   string
 	validator  *security.URLValidator
 	timeout    time.Duration
@@ -107,6 +108,33 @@ func NewService(ytdlpBin, ffmpegBin, ffprobeBin, tempDir string, validator *secu
 		ttl:        ttl,
 		items:      make(map[string]VideoItem),
 	}
+}
+
+func (s *Service) SetBinaries(ytdlpBin, ffmpegBin, ffprobeBin, nodeBin string) {
+	s.mu.Lock()
+	if strings.TrimSpace(ytdlpBin) != "" {
+		s.ytdlpBin = strings.TrimSpace(ytdlpBin)
+	}
+	if strings.TrimSpace(ffmpegBin) != "" {
+		s.ffmpegBin = strings.TrimSpace(ffmpegBin)
+	}
+	if strings.TrimSpace(ffprobeBin) != "" {
+		s.ffprobeBin = strings.TrimSpace(ffprobeBin)
+	}
+	if strings.TrimSpace(nodeBin) != "" {
+		s.nodeBin = strings.TrimSpace(nodeBin)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) getBinaries() (ytdlpBin, ffmpegBin, ffprobeBin, nodeBin string) {
+	s.mu.RLock()
+	ytdlpBin = s.ytdlpBin
+	ffmpegBin = s.ffmpegBin
+	ffprobeBin = s.ffprobeBin
+	nodeBin = s.nodeBin
+	s.mu.RUnlock()
+	return
 }
 
 func (s *Service) Get(id string) (VideoItem, bool) {
@@ -232,6 +260,20 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 		return resp, nil
 	}
 
+	// Never fall back to raw browser-captured googlevideo.com/videoplayback UMP/SABR chunks on YouTube.
+	// Those URLs return tiny (~31 B) UMP control packets without YouTube's SABR session/PO-token;
+	// surfacing an honest, actionable warning avoids saving broken "videoplayback" files.
+	if isYouTubePageURL(resp.PageURL) {
+		if ytErr != nil {
+			resp.Warning = friendlyYouTubeInspectWarning(ytErr.Error())
+		} else {
+			resp.Warning = "Nao foi possivel extrair este video do YouTube. Abra a pagina do video (/watch ou /shorts) e tente novamente."
+		}
+		return resp, nil
+	}
+
+	_, ffmpegBin, ffprobeBin, _ := s.getBinaries()
+
 	// 2. Fallback path: evaluate browser-captured candidates (.m3u8, .mpd, .mp4, .webm).
 	filtered := FilterCandidates(req.Candidates)
 	seen := make(map[string]struct{})
@@ -291,7 +333,7 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 		hasVideo := meta.HasVideo
 		hasAudio := meta.HasAudio
 		probeCtx, pCancel := context.WithTimeout(ctx, 8*time.Second)
-		if info, err := ProbeMedia(probeCtx, s.ffprobeBin, cleanURL, candReferer, userAgent); err == nil {
+		if info, err := ProbeMedia(probeCtx, ffprobeBin, cleanURL, candReferer, userAgent); err == nil {
 			if info.Width > item.Width {
 				item.Width = info.Width
 			}
@@ -421,11 +463,11 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 			if len(item.Qualities) == 0 {
 				item.Qualities = BuildDefaultQualities(item.BestResolution, item.Height, item.FPS)
 			}
-			if item.RawThumbURL == "" && s.ffmpegBin != "" {
+			if item.RawThumbURL == "" && ffmpegBin != "" {
 				item.ID = newID()
 				thumbPath := filepath.Join(s.thumbDir, item.ID+".jpg")
 				tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
-				if err := ExtractFrameThumb(tCtx, s.ffmpegBin, item.MediaURL, item.Referer, userAgent, thumbPath); err == nil {
+				if err := ExtractFrameThumb(tCtx, ffmpegBin, item.MediaURL, item.Referer, userAgent, thumbPath); err == nil {
 					item.LocalThumbPath = thumbPath
 				}
 				tCancel()
@@ -438,6 +480,51 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 		resp.Warning = friendlyInspectWarning(ytErr.Error())
 	}
 	return resp, nil
+}
+
+func friendlyYouTubeInspectWarning(rawErr string) string {
+	low := strings.ToLower(rawErr)
+	if strings.Contains(low, "executable file not found") ||
+		strings.Contains(low, "cannot find the file") ||
+		strings.Contains(low, "no such file or directory") ||
+		strings.Contains(low, "not recognized") {
+		return "Motor yt-dlp nao encontrado neste PC. Abra o Siphon Desktop (Visao Geral) e aguarde a instalacao automatica ou clique em Instalar/Atualizar motor."
+	}
+	if strings.Contains(low, "sign in to confirm") || strings.Contains(low, "not a bot") {
+		return "O YouTube solicitou verificacao anti-bot nesta rede. Atualize o motor yt-dlp no Siphon Desktop (Visao Geral) e tente novamente."
+	}
+	if strings.Contains(low, "unsupported url") {
+		return "Abra o video do YouTube em /watch ou /shorts (nao na pagina inicial) para baixar."
+	}
+	return compactErr(rawErr)
+}
+
+func isYouTubePageURL(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be" || host == "youtube-nocookie.com" || strings.HasSuffix(host, ".youtube-nocookie.com")
+}
+
+// IsYouTubeUMPOrSABRURL detects YouTube SABR/UMP videoplayback segment URLs that return
+// small (~31 B) binary control packets instead of playable media when fetched via plain HTTP GET.
+// Progressive Blogger/Google Photos /videoplayback URLs (used on anime sites) are preserved.
+func IsYouTubeUMPOrSABRURL(rawURL, mimeType string) bool {
+	lowerMime := strings.ToLower(strings.TrimSpace(mimeType))
+	if strings.Contains(lowerMime, "vnd.yt-ump") {
+		return true
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(parsed.Path), "/videoplayback") {
+		return false
+	}
+	q := parsed.Query()
+	return q.Has("ump") || q.Has("sabr") || q.Has("range") || q.Has("rn") || q.Has("rbuf")
 }
 
 func friendlyInspectWarning(rawErr string) string {
@@ -466,6 +553,9 @@ func FilterCandidates(candidates []Candidate) []Candidate {
 		}
 		isExplicitManifest := c.SourceType == "hls" || c.SourceType == "dash"
 		if !isExplicitManifest && isIgnoredMediaSegment(raw) {
+			continue
+		}
+		if IsYouTubeUMPOrSABRURL(raw, c.MimeType) {
 			continue
 		}
 		if !c.DRMProtected && !looksLikeVideoCandidate(raw, c.MimeType, c.SourceType) {

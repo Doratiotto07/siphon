@@ -99,8 +99,23 @@
     if (lowMime.startsWith("video/") || lowMime.startsWith("audio/")) {
       return { sourceType: "direct", mimeType: lowMime };
     }
-    if (lowUrl.includes("/videoplayback") && (lowUrl.includes("mime=video") || lowUrl.includes("mime=audio") || lowUrl.includes("id="))) {
-      return { sourceType: "direct", mimeType: lowUrl.includes("mime=audio") ? "audio/mp4" : "video/mp4" };
+    if (lowMime.includes("vnd.yt-ump")) {
+      return null;
+    }
+    if (lowUrl.includes("/videoplayback")) {
+      if (
+        lowUrl.includes("ump=1") ||
+        lowUrl.includes("sabr=1") ||
+        lowUrl.includes("&range=") ||
+        lowUrl.includes("?range=") ||
+        lowUrl.includes("&rn=") ||
+        lowUrl.includes("&rbuf=")
+      ) {
+        return null;
+      }
+      if (lowUrl.includes("mime=video") || lowUrl.includes("mime=audio") || lowUrl.includes("id=")) {
+        return { sourceType: "direct", mimeType: lowUrl.includes("mime=audio") ? "audio/mp4" : "video/mp4" };
+      }
     }
     const total = parseContentRangeTotal(contentRange);
     if (total >= MIN_RANGE_BYTES && !isNonMediaMime(lowMime)) {

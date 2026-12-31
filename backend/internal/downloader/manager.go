@@ -67,6 +67,7 @@ type job struct {
 type Manager struct {
 	ytdlpBin     string
 	ffmpegBin    string
+	nodeBin      string
 	baseDir      string
 	timeout      time.Duration
 	ttl          time.Duration
@@ -75,6 +76,29 @@ type Manager struct {
 
 	mu   sync.RWMutex
 	jobs map[string]*job
+}
+
+func (m *Manager) SetBinaries(ytdlpBin, ffmpegBin, nodeBin string) {
+	m.mu.Lock()
+	if strings.TrimSpace(ytdlpBin) != "" {
+		m.ytdlpBin = strings.TrimSpace(ytdlpBin)
+	}
+	if strings.TrimSpace(ffmpegBin) != "" {
+		m.ffmpegBin = strings.TrimSpace(ffmpegBin)
+	}
+	if strings.TrimSpace(nodeBin) != "" {
+		m.nodeBin = strings.TrimSpace(nodeBin)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) getBinaries() (ytdlpBin, ffmpegBin, nodeBin string) {
+	m.mu.RLock()
+	ytdlpBin = m.ytdlpBin
+	ffmpegBin = m.ffmpegBin
+	nodeBin = m.nodeBin
+	m.mu.RUnlock()
+	return
 }
 
 func (m *Manager) SetVideoEncoder(pref string) {
@@ -432,9 +456,15 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 	} else {
 		args = append(args, "--no-playlist")
 	}
-	if m.ffmpegBin != "" {
-		if _, err := os.Stat(m.ffmpegBin); err == nil {
-			args = append(args, "--ffmpeg-location", filepath.Dir(m.ffmpegBin))
+	ytdlpBin, ffmpegBin, nodeBin := m.getBinaries()
+	if ffmpegBin != "" {
+		if _, err := os.Stat(ffmpegBin); err == nil {
+			args = append(args, "--ffmpeg-location", filepath.Dir(ffmpegBin))
+		}
+	}
+	if nodeBin != "" {
+		if _, err := os.Stat(nodeBin); err == nil {
+			args = append(args, "--js-runtimes", "node:"+nodeBin)
 		}
 	}
 	if j.video.Referer != "" {
@@ -445,7 +475,7 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 	}
 	args = append(args, "--", j.video.MediaURL)
 
-	cmd := exec.CommandContext(ctx, m.ytdlpBin, args...)
+	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
 	procutil.HideWindow(cmd)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

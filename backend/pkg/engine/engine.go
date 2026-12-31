@@ -46,6 +46,7 @@ type Engine struct {
 	cfg        config.Config
 	store      *settings.Store
 	queue      *queue.Service
+	det        *detector.Service
 	dlMgr      *downloader.Manager
 	validator  *security.URLValidator
 	apiServer  *api.Server
@@ -63,6 +64,7 @@ func New() *Engine {
 	st := settings.NewStore(settings.DefaultPath())
 	val := security.NewURLValidator()
 	q := queue.NewService(queue.DefaultStorePath(), cfg.YTDLPBin, cfg.FFmpegBin, val, st)
+	q.SetBinaries(cfg.YTDLPBin, cfg.FFmpegBin, cfg.NodeBin)
 	return &Engine{
 		cfg:       cfg,
 		store:     st,
@@ -71,9 +73,62 @@ func New() *Engine {
 	}
 }
 
-func (e *Engine) Addr() string      { return e.cfg.Addr }
-func (e *Engine) YTDLPBin() string  { return e.cfg.YTDLPBin }
-func (e *Engine) FFmpegBin() string { return e.cfg.FFmpegBin }
+func (e *Engine) Addr() string { return e.cfg.Addr }
+
+func (e *Engine) YTDLPBin() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.YTDLPBin
+}
+
+func (e *Engine) FFmpegBin() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.FFmpegBin
+}
+
+func (e *Engine) FFprobeBin() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.FFprobeBin
+}
+
+func (e *Engine) NodeBin() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.NodeBin
+}
+
+func (e *Engine) ManagedBinDir() string { return config.ManagedBinDir() }
+
+// RefreshBinaries re-resolves yt-dlp, ffmpeg, ffprobe and node after an install/update
+// and pushes the new paths into every running subsystem without restarting the app.
+func (e *Engine) RefreshBinaries() {
+	if binDir := config.ManagedBinDir(); binDir != "" {
+		config.AddDirToProcessPath(binDir)
+	}
+	ytdlp := config.ResolveBinary("YTDLP_BIN", "yt-dlp")
+	ffmpeg := config.ResolveBinary("FFMPEG_BIN", "ffmpeg")
+	ffprobe := config.ResolveBinary("FFPROBE_BIN", "ffprobe")
+	node := config.ResolveBinary("NODE_BIN", "node")
+
+	e.mu.Lock()
+	e.cfg.YTDLPBin = ytdlp
+	e.cfg.FFmpegBin = ffmpeg
+	e.cfg.FFprobeBin = ffprobe
+	e.cfg.NodeBin = node
+	det := e.det
+	dl := e.dlMgr
+	e.mu.Unlock()
+
+	e.queue.SetBinaries(ytdlp, ffmpeg, node)
+	if det != nil {
+		det.SetBinaries(ytdlp, ffmpeg, ffprobe, node)
+	}
+	if dl != nil {
+		dl.SetBinaries(ytdlp, ffmpeg, node)
+	}
+}
 
 func (e *Engine) GetSettings() Settings { return e.store.Get() }
 
@@ -153,10 +208,12 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 		e.cfg.YTDLPBin, e.cfg.FFmpegBin, e.cfg.FFprobeBin,
 		e.cfg.TempDir, e.validator, e.cfg.InspectTimeout, e.cfg.FileTTL,
 	)
+	det.SetBinaries(e.cfg.YTDLPBin, e.cfg.FFmpegBin, e.cfg.FFprobeBin, e.cfg.NodeBin)
 	dl := downloader.NewManager(
 		e.cfg.YTDLPBin, e.cfg.FFmpegBin, e.cfg.TempDir,
 		e.cfg.MaxConcurrentDownloads, e.cfg.DownloadTimeout, e.cfg.FileTTL,
 	)
+	dl.SetBinaries(e.cfg.YTDLPBin, e.cfg.FFmpegBin, e.cfg.NodeBin)
 	dl.SetVideoEncoder(e.store.Get().VideoEncoder)
 	imgSvc := images.NewService(e.cfg.TempDir, e.cfg.FFmpegBin, e.validator, e.cfg.FileTTL)
 
@@ -184,6 +241,7 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 	cleanCtx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
 	e.apiServer = srv
+	e.det = det
 	e.dlMgr = dl
 	e.httpServer = httpSrv
 	e.cleanStop = cancel

@@ -21,7 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.3.2"
+const appVersion = "1.3.3"
 
 type DriveInfo struct {
 	Root    string  `json:"root"`
@@ -39,6 +39,11 @@ type AppStatus struct {
 	YTDLPVersion        string `json:"ytdlpVersion"`
 	FFmpegInstalled     bool   `json:"ffmpegInstalled"`
 	FFmpegVersion       string `json:"ffmpegVersion"`
+	FFprobeInstalled    bool   `json:"ffprobeInstalled"`
+	NodeInstalled       bool   `json:"nodeInstalled"`
+	NodeVersion         string `json:"nodeVersion"`
+	ManagedBinDir       string `json:"managedBinDir"`
+	DepsInstalling      bool   `json:"depsInstalling"`
 	ExtensionConnected  bool   `json:"extensionConnected"`
 	LastExtensionSeenMs int64  `json:"lastExtensionSeenMs"`
 	StartWithWindows    bool   `json:"startWithWindows"`
@@ -56,6 +61,7 @@ type App struct {
 	eng             *engine.Engine
 	tray            *systemTray
 	updater         *updaterService
+	deps            *depsManager
 	forceQuit       atomic.Bool
 	windowHidden    atomic.Bool
 	autostartMu     sync.RWMutex
@@ -96,6 +102,7 @@ func NewApp(extZip []byte) *App {
 		extZip:  extZip,
 		eng:     engine.New(),
 		updater: newUpdaterService(),
+		deps:    newDepsManager(),
 	}
 }
 
@@ -184,6 +191,7 @@ func (a *App) startup(ctx context.Context) {
 	})
 
 	go a.runUpdateLoop(ctx)
+	go a.autoEnsureDependencies(ctx)
 
 	if a.windowHidden.Load() {
 		go a.scheduleBackgroundTrim(2500 * time.Millisecond)
@@ -412,10 +420,90 @@ func (a *App) QuitApp() {
 	}
 }
 
+func (a *App) autoEnsureDependencies(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(3 * time.Second):
+	}
+	need := a.detectMissingTools()
+	if !need.any() {
+		return
+	}
+	_ = a.runDepsInstall(ctx, need)
+}
+
+func (a *App) detectMissingTools() missingTools {
+	a.eng.RefreshBinaries()
+	ytVer := probeVersion(a.eng.YTDLPBin(), "--version")
+	ffVer := probeVersion(a.eng.FFmpegBin(), "-version")
+	fpVer := probeVersion(a.eng.FFprobeBin(), "-version")
+	nodeVer := probeVersion(a.eng.NodeBin(), "--version")
+	return missingTools{
+		ytdlp:  ytVer == "",
+		ffmpeg: ffVer == "" || fpVer == "",
+		node:   nodeVer == "",
+	}
+}
+
+func (a *App) runDepsInstall(ctx context.Context, need missingTools) error {
+	lang := a.eng.GetSettings().Language
+	err := a.deps.Install(ctx, a.eng.ManagedBinDir(), lang, need, func(p DepsProgress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "deps:progress", p)
+		}
+	})
+	clearProbeCache()
+	a.eng.RefreshBinaries()
+	if err == nil && a.tray != nil {
+		title := "Siphon - Motor pronto"
+		body := "yt-dlp, FFmpeg, FFprobe e Node.js instalados no PATH."
+		if lang == "en" {
+			title = "Siphon - Engine ready"
+			body = "yt-dlp, FFmpeg, FFprobe and Node.js installed to PATH."
+		}
+		a.tray.showBalloon(title, body)
+	}
+	return err
+}
+
+func (a *App) InstallDependencies(forceUpdate bool) error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	need := a.detectMissingTools()
+	if forceUpdate {
+		need.ytdlp = true
+		if !need.ffmpeg && !need.node {
+			// Ensure managed bin dir is registered in PATH even when only updating yt-dlp.
+			_ = ensureDirInUserPath(a.eng.ManagedBinDir())
+		}
+	}
+	if !need.any() {
+		if a.ctx != nil {
+			lang := a.eng.GetSettings().Language
+			runtime.EventsEmit(a.ctx, "deps:progress", DepsProgress{
+				Stage:   "done",
+				Tool:    "all",
+				Percent: 100,
+				Message: localizedMsg(lang,
+					"yt-dlp, FFmpeg, FFprobe e Node.js ja estao instalados e prontos!",
+					"yt-dlp, FFmpeg, FFprobe and Node.js are already installed and ready!",
+				),
+			})
+		}
+		return nil
+	}
+	return a.runDepsInstall(ctx, need)
+}
+
 func (a *App) GetStatus() AppStatus {
 	up, errMsg := a.eng.Status()
 	ytVer := probeVersion(a.eng.YTDLPBin(), "--version")
 	ffVer := probeVersion(a.eng.FFmpegBin(), "-version")
+	fpVer := probeVersion(a.eng.FFprobeBin(), "-version")
+	nodeVer := probeVersion(a.eng.NodeBin(), "--version")
 	autostart := a.getCachedAutostart()
 
 	return AppStatus{
@@ -427,6 +515,11 @@ func (a *App) GetStatus() AppStatus {
 		YTDLPVersion:        ytVer,
 		FFmpegInstalled:     ffVer != "",
 		FFmpegVersion:       ffVer,
+		FFprobeInstalled:    fpVer != "",
+		NodeInstalled:       nodeVer != "",
+		NodeVersion:         nodeVer,
+		ManagedBinDir:       a.eng.ManagedBinDir(),
+		DepsInstalling:      a.deps != nil && a.deps.IsInstalling(),
 		ExtensionConnected:  a.eng.ExtensionConnected(),
 		LastExtensionSeenMs: a.eng.LastExtensionSeenUnix(),
 		StartWithWindows:    autostart,
@@ -638,6 +731,12 @@ var (
 		refreshing bool
 	})
 )
+
+func clearProbeCache() {
+	probeCacheMu.Lock()
+	clear(probeCache)
+	probeCacheMu.Unlock()
+}
 
 func execProbeVersion(bin, flag string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

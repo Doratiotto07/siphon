@@ -1,9 +1,12 @@
 package detector
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 func TestParseYTDLPJSONSelectsBestResolutionAndThumb(t *testing.T) {
@@ -190,5 +193,41 @@ func TestServicePutEvictsOldestBeyondCap(t *testing.T) {
 	}
 	if _, ok := svc.Get(first.ID); ok {
 		t.Fatalf("expected oldest item %q to be evicted", first.ID)
+	}
+}
+
+func TestFilterCandidatesRejectsYouTubeUMPAndKeepsBloggerProgressive(t *testing.T) {
+	in := []Candidate{
+		{URL: "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=123&id=o-ABC&ump=1&sabr=1&rn=1&rbuf=0", MimeType: "application/vnd.yt-ump"},
+		{URL: "https://rr2---sn-abc.googlevideo.com/videoplayback?expire=123&id=o-ABC&mime=video%2Fmp4&range=0-65535", MimeType: "video/mp4"},
+		{URL: "https://rr3---sn-abc.googlevideo.com/videoplayback?id=abc&mime=video%2Fmp4", MimeType: "video/mp4"},
+	}
+	got := FilterCandidates(in)
+	if len(got) != 1 {
+		t.Fatalf("expected only progressive Blogger/anime videoplayback candidate to remain, got %d: %+v", len(got), got)
+	}
+	if !strings.Contains(got[0].URL, "id=abc") {
+		t.Fatalf("unexpected remaining candidate: %+v", got[0])
+	}
+}
+
+func TestInspectYouTubeDoesNotFallbackToVideoplaybackWhenYTDLPMissing(t *testing.T) {
+	val := security.NewURLValidator()
+	svc := NewService("nonexistent-yt-dlp-binary-for-test", "", "", t.TempDir(), val, 5*time.Second, time.Minute)
+	resp, err := svc.Inspect(context.Background(), InspectRequest{
+		PageURL:   "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+		PageTitle: "Me at the zoo - YouTube",
+		Candidates: []Candidate{
+			{URL: "https://rr3---sn.googlevideo.com/videoplayback?id=abc&mime=video%2Fmp4", SourceType: "direct", MimeType: "video/mp4"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected inspect error: %v", err)
+	}
+	if len(resp.Videos) != 0 {
+		t.Fatalf("expected 0 fallback videos on YouTube when yt-dlp is missing, got %d: %+v", len(resp.Videos), resp.Videos)
+	}
+	if !strings.Contains(strings.ToLower(resp.Warning), "yt-dlp") {
+		t.Fatalf("expected actionable yt-dlp warning, got %q", resp.Warning)
 	}
 }

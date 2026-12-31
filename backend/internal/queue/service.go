@@ -113,6 +113,7 @@ type Service struct {
 	storePath string
 	ytdlpBin  string
 	ffmpegBin string
+	nodeBin   string
 	validator *security.URLValidator
 	settings  *settings.Store
 	accel     *accel.Downloader
@@ -174,6 +175,30 @@ func (s *Service) SetAccelForTest(dl *accel.Downloader) {
 	s.accel = dl
 	s.validator = nil
 	s.mu.Unlock()
+}
+
+// SetBinaries updates the resolved CLI binary paths live (e.g. after auto-installing dependencies).
+func (s *Service) SetBinaries(ytdlpBin, ffmpegBin, nodeBin string) {
+	s.mu.Lock()
+	if strings.TrimSpace(ytdlpBin) != "" {
+		s.ytdlpBin = strings.TrimSpace(ytdlpBin)
+	}
+	if strings.TrimSpace(ffmpegBin) != "" {
+		s.ffmpegBin = strings.TrimSpace(ffmpegBin)
+	}
+	if strings.TrimSpace(nodeBin) != "" {
+		s.nodeBin = strings.TrimSpace(nodeBin)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) getBinaries() (ytdlpBin, ffmpegBin, nodeBin string) {
+	s.mu.Lock()
+	ytdlpBin = s.ytdlpBin
+	ffmpegBin = s.ffmpegBin
+	nodeBin = s.nodeBin
+	s.mu.Unlock()
+	return
 }
 
 func (s *Service) SetOnUpdate(fn func(Snapshot)) {
@@ -555,33 +580,65 @@ func (s *Service) runItem(ctx context.Context, id string) {
 	s.mu.Unlock()
 
 	var err error
-	useDirectAccel := item.Kind == "file" || item.Kind == "image" ||
-		(item.SourceType == "direct" && item.AudioURL == "" && item.Kind == "video" && (item.Quality == "" || item.Quality == "best"))
-
-	if item.AudioURL != "" && item.Kind == "video" {
-		err = s.runMuxedDirect(ctx, item)
-	} else if useDirectAccel {
-		err = s.runHTTPAccel(ctx, item)
-		// If the user pasted a webpage URL (text/html) as "Auto", never keep an .html/.ehtml file;
-		// retry transparently with yt-dlp so real videos on that page are extracted.
-		if errors.Is(err, accel.ErrHTMLPage) {
+	if isYouTubeUMPURL(item.URL) {
+		// If a YouTube UMP/SABR videoplayback chunk reached the queue, redirect to the canonical
+		// YouTube page URL via yt-dlp when available instead of saving a 31-byte control packet.
+		if isYouTubeURL(item.PageURL) {
 			s.mu.Lock()
 			if cur, exists := s.items[id]; exists {
-				cur.Kind = "video"
-				cur.SourceType = ""
-				cur.TargetDir = resolveTargetDir(s.settings.Get(), "video")
-				cur.FinalPath = ""
-				cur.Filename = ""
-				cur.MetaPath = ""
+				cur.URL = cur.PageURL
+				cur.SourceType = "ytdlp"
 				item = *cur
 				s.persistLocked(true)
 			}
 			s.mu.Unlock()
-			s.broadcast(false)
 			err = s.runYTDLP(ctx, item)
+		} else {
+			err = accel.ErrNonMediaStream
 		}
 	} else {
-		err = s.runYTDLP(ctx, item)
+		useDirectAccel := item.Kind == "file" || item.Kind == "image" ||
+			(item.SourceType == "direct" && item.AudioURL == "" && item.Kind == "video" && (item.Quality == "" || item.Quality == "best"))
+
+		if item.AudioURL != "" && item.Kind == "video" {
+			err = s.runMuxedDirect(ctx, item)
+		} else if useDirectAccel {
+			err = s.runHTTPAccel(ctx, item)
+			// If the user pasted a webpage URL (text/html) as "Auto", never keep an .html/.ehtml file;
+			// retry transparently with yt-dlp so real videos on that page are extracted.
+			if errors.Is(err, accel.ErrHTMLPage) {
+				s.mu.Lock()
+				if cur, exists := s.items[id]; exists {
+					cur.Kind = "video"
+					cur.SourceType = ""
+					cur.TargetDir = resolveTargetDir(s.settings.Get(), "video")
+					cur.FinalPath = ""
+					cur.Filename = ""
+					cur.MetaPath = ""
+					item = *cur
+					s.persistLocked(true)
+				}
+				s.mu.Unlock()
+				s.broadcast(false)
+				err = s.runYTDLP(ctx, item)
+			} else if errors.Is(err, accel.ErrNonMediaStream) && isYouTubeURL(item.PageURL) {
+				s.mu.Lock()
+				if cur, exists := s.items[id]; exists {
+					cur.URL = cur.PageURL
+					cur.SourceType = "ytdlp"
+					cur.FinalPath = ""
+					cur.Filename = ""
+					cur.MetaPath = ""
+					item = *cur
+					s.persistLocked(true)
+				}
+				s.mu.Unlock()
+				s.broadcast(false)
+				err = s.runYTDLP(ctx, item)
+			}
+		} else {
+			err = s.runYTDLP(ctx, item)
+		}
 	}
 
 	var completedCopy *Item
@@ -698,7 +755,8 @@ func (s *Service) runMuxedDirect(ctx context.Context, item Item) error {
 	if err := os.MkdirAll(item.TargetDir, 0o755); err != nil {
 		return err
 	}
-	if s.ffmpegBin == "" {
+	_, ffmpegBin, _ := s.getBinaries()
+	if ffmpegBin == "" {
 		return errors.New("ffmpeg unavailable to merge video and audio streams")
 	}
 	ref := item.Referer
@@ -742,7 +800,7 @@ func (s *Service) runMuxedDirect(ctx context.Context, item Item) error {
 		outPath,
 	)
 
-	cmd := exec.CommandContext(ctx, s.ffmpegBin, args...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	configureHiddenCmd(cmd)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -767,9 +825,18 @@ func (s *Service) runMuxedDirect(ctx context.Context, item Item) error {
 }
 
 func (s *Service) runYTDLP(ctx context.Context, item Item) error {
+	err := s.runYTDLPAttempt(ctx, item, true)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such option: --js-runtimes") {
+		return s.runYTDLPAttempt(ctx, item, false)
+	}
+	return err
+}
+
+func (s *Service) runYTDLPAttempt(ctx context.Context, item Item, withJSRuntime bool) error {
 	if err := os.MkdirAll(item.TargetDir, 0o755); err != nil {
 		return err
 	}
+	ytdlpBin, ffmpegBin, nodeBin := s.getBinaries()
 	outputTpl := filepath.Join(item.TargetDir, "%(title).120B.%(ext)s")
 	if item.Title != "" && item.Kind != "playlist" {
 		safeTitle := strings.ReplaceAll(accel.SanitizeDownloadFilename(item.Title, ""), "%", "%%")
@@ -787,8 +854,13 @@ func (s *Service) runYTDLP(ctx context.Context, item Item) error {
 		"--fragment-retries", "10",
 		"-o", outputTpl,
 	}
-	if s.ffmpegBin != "" {
-		args = append(args, "--ffmpeg-location", s.ffmpegBin)
+	if ffmpegBin != "" {
+		args = append(args, "--ffmpeg-location", ffmpegBin)
+	}
+	if withJSRuntime && nodeBin != "" {
+		if _, err := os.Stat(nodeBin); err == nil {
+			args = append(args, "--js-runtimes", "node:"+nodeBin)
+		}
 	}
 	if kbps := s.limiter.LimitKBps(); kbps > 0 {
 		args = append(args, "--limit-rate", fmt.Sprintf("%dK", kbps))
@@ -829,7 +901,7 @@ func (s *Service) runYTDLP(ctx context.Context, item Item) error {
 	}
 	args = append(args, "--", item.URL)
 
-	cmd := exec.CommandContext(ctx, s.ytdlpBin, args...)
+	cmd := exec.CommandContext(ctx, ytdlpBin, args...)
 	configureHiddenCmd(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -840,6 +912,12 @@ func (s *Service) runYTDLP(ctx context.Context, item Item) error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			if s.settings.Get().Language == "en" {
+				return errors.New("yt-dlp is not installed yet; open Siphon Desktop -> Overview to install the media engine")
+			}
+			return errors.New("motor yt-dlp ainda nao instalado; abra o Siphon Desktop -> Visao Geral e clique em Instalar motor")
+		}
 		return err
 	}
 
@@ -1149,6 +1227,27 @@ func deriveTitleFromURL(rawURL string) string {
 		return h
 	}
 	return "Download"
+}
+
+func isYouTubeURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be" || host == "youtube-nocookie.com" || strings.HasSuffix(host, ".youtube-nocookie.com")
+}
+
+func isYouTubeUMPURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(u.Path), "/videoplayback") {
+		return false
+	}
+	q := u.Query()
+	return q.Has("ump") || q.Has("sabr") || q.Has("range") || q.Has("rn") || q.Has("rbuf")
 }
 
 func preferredFilename(item Item) string {
