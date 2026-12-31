@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -18,7 +19,17 @@ import (
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
+func tuneRuntimeMemory() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(25)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(24 << 20)
+	}
+}
+
 func main() {
+	tuneRuntimeMemory()
 	cfg := config.Load()
 	if err := os.MkdirAll(cfg.TempDir, 0o755); err != nil {
 		log.Fatalf("failed to create temp dir %q: %v", cfg.TempDir, err)
@@ -71,6 +82,7 @@ func main() {
 				det.CleanupExpired()
 				dl.CleanupExpired()
 				imgSvc.CleanupExpired()
+				debug.FreeOSMemory()
 			}
 		}
 	}()

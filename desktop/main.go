@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/wailsapp/wails/v2"
@@ -26,7 +28,30 @@ func hasBackgroundArg(args []string) bool {
 	return false
 }
 
+func tuneDesktopMemory() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(25)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(32 << 20)
+	}
+	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", strings.Join([]string{
+			"--disable-extensions",
+			"--disable-sync",
+			"--disable-background-networking",
+			"--disable-default-apps",
+			"--disable-component-update",
+			"--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,msSmartScreenProtection",
+			"--renderer-process-limit=1",
+			"--js-flags=--max-old-space-size=48",
+		}, " "))
+	}
+}
+
 func main() {
+	tuneDesktopMemory()
+
 	releaseMutex, alreadyRunning := acquireSingleInstance()
 	if alreadyRunning {
 		signalExistingInstance()
@@ -36,6 +61,7 @@ func main() {
 
 	app := NewApp(embeddedExtensionZip)
 	startHidden := hasBackgroundArg(getOSArgs()) && app.shouldStartMinimized()
+	app.setInitiallyHidden(startHidden)
 
 	err := wails.Run(&options.App{
 		Title:            "Siphon",
@@ -58,6 +84,7 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			DisableWindowIcon:    false,
+			WebviewGpuIsDisabled: true,
 		},
 	})
 	if err != nil {

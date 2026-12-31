@@ -22,6 +22,13 @@ import (
 
 const maxImageBytes = 35 << 20 // 35 MiB
 
+var imageCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
 type PrepareRequest struct {
 	URL         string `json:"url"`
 	FallbackURL string `json:"fallback_url,omitempty"`
@@ -84,7 +91,14 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 	referer := security.SanitizeHeaderValue(req.Referer)
 	userAgent := security.SanitizeHeaderValue(req.UserAgent)
 
-	var body []byte
+	id := newID()
+	dir := filepath.Join(s.baseDir, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return PreparedImage{}, err
+	}
+	tmpPath := filepath.Join(dir, "download.tmp")
+
+	var written int64
 	var mimeType string
 	var usedURL string
 	var lastErr error
@@ -95,33 +109,29 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 			lastErr = err
 			continue
 		}
-		data, ct, err := s.fetchImage(ctx, parsedURL, referer, userAgent)
+		n, ct, err := s.fetchImageToFile(ctx, parsedURL, referer, userAgent, tmpPath)
 		if err != nil {
+			_ = os.Remove(tmpPath)
 			lastErr = err
 			continue
 		}
-		body = data
+		written = n
 		mimeType = ct
 		usedURL = parsedURL.String()
 		break
 	}
-	if len(body) == 0 {
+	if written == 0 {
+		_ = os.RemoveAll(dir)
 		if lastErr == nil {
 			lastErr = fmt.Errorf("failed to download image")
 		}
 		return PreparedImage{}, lastErr
 	}
 
-	id := newID()
-	dir := filepath.Join(s.baseDir, id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return PreparedImage{}, err
-	}
-
 	origExt := ExtFromMimeOrURL(mimeType, usedURL)
 	rawName := rawFilenameForExt(origExt)
 	rawPath := filepath.Join(dir, rawName)
-	if err := os.WriteFile(rawPath, body, 0o644); err != nil {
+	if err := os.Rename(tmpPath, rawPath); err != nil {
 		_ = os.RemoveAll(dir)
 		return PreparedImage{}, err
 	}
@@ -222,7 +232,7 @@ func (s *Service) CleanupExpired() {
 	}
 }
 
-func (s *Service) fetchImage(ctx context.Context, target *url.URL, referer, userAgent string) ([]byte, string, error) {
+func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer, userAgent, destPath string) (int64, string, error) {
 	safeScheme := "https"
 	if strings.EqualFold(target.Scheme, "http") {
 		safeScheme = "http"
@@ -236,7 +246,7 @@ func (s *Service) fetchImage(ctx context.Context, target *url.URL, referer, user
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL.String(), nil)
 	if err != nil {
-		return nil, "", err
+		return 0, "", err
 	}
 	if referer != "" {
 		req.Header.Set("Referer", referer)
@@ -248,30 +258,60 @@ func (s *Service) fetchImage(ctx context.Context, target *url.URL, referer, user
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return nil, "", fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+		return 0, "", fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxImageBytes {
+		return 0, "", fmt.Errorf("image exceeds maximum allowed size (35 MiB)")
 	}
 
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	if ct != "" && !strings.HasPrefix(ct, "image/") && ct != "application/octet-stream" {
-		return nil, "", fmt.Errorf("URL did not return an image (Content-Type: %s)", ct)
+		return 0, "", fmt.Errorf("URL did not return an image (Content-Type: %s)", ct)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
-	if err != nil {
-		return nil, "", err
+	limited := io.LimitReader(resp.Body, maxImageBytes+1)
+	var head [512]byte
+	headN, readErr := io.ReadFull(limited, head[:])
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return 0, "", readErr
 	}
-	if len(data) > maxImageBytes {
-		return nil, "", fmt.Errorf("image exceeds maximum allowed size (35 MiB)")
+	if headN == 0 {
+		return 0, "", fmt.Errorf("empty image response")
 	}
 	if ct == "" || ct == "application/octet-stream" {
-		ct = http.DetectContentType(data)
+		ct = http.DetectContentType(head[:headN])
 	}
-	return data, ct, nil
+
+	out, err := os.Create(destPath)
+	if err != nil {
+		return 0, "", err
+	}
+	if _, err := out.Write(head[:headN]); err != nil {
+		_ = out.Close()
+		return 0, "", err
+	}
+
+	bp := imageCopyBufPool.Get().(*[]byte)
+	copied, copyErr := io.CopyBuffer(out, limited, *bp)
+	imageCopyBufPool.Put(bp)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return 0, "", copyErr
+	}
+	if closeErr != nil {
+		return 0, "", closeErr
+	}
+
+	total := int64(headN) + copied
+	if total > maxImageBytes {
+		return 0, "", fmt.Errorf("image exceeds maximum allowed size (35 MiB)")
+	}
+	return total, ct, nil
 }
 
 func NormalizeFormat(raw string) string {

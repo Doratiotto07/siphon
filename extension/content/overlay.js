@@ -2,28 +2,60 @@
   if (window.__videoGrabOverlayLoaded) return;
   window.__videoGrabOverlayLoaded = true;
 
-  function querySelectorAllDeep(root, selector) {
-    const out = [];
-    const visited = new Set();
+  let cachedShadowRoots = [];
+  let lastShadowScanAt = 0;
+
+  function collectShadowRoots(root) {
+    const now = Date.now();
+    if (root === document && now - lastShadowScanAt < 3000) {
+      cachedShadowRoots = cachedShadowRoots.filter((sr) => sr && sr.host && sr.host.isConnected);
+      return cachedShadowRoots;
+    }
+    const found = [];
+    const seen = new Set();
     function walk(node) {
-      if (!node || visited.has(node)) return;
-      visited.add(node);
+      if (!node || seen.has(node)) return;
+      seen.add(node);
       if (node.querySelectorAll) {
-        for (const el of node.querySelectorAll(selector)) {
-          out.push(el);
-        }
         for (const el of node.querySelectorAll("*")) {
-          if (el.shadowRoot) walk(el.shadowRoot);
+          if (el.shadowRoot && !seen.has(el.shadowRoot)) {
+            found.push(el.shadowRoot);
+            walk(el.shadowRoot);
+          }
         }
       }
     }
     walk(root);
+    if (root === document) {
+      cachedShadowRoots = found;
+      lastShadowScanAt = now;
+    }
+    return found;
+  }
+
+  function querySelectorAllDeep(root, selector) {
+    const out = [];
+    if (!root || !root.querySelectorAll) return out;
+    for (const el of root.querySelectorAll(selector)) {
+      out.push(el);
+    }
+    const roots = collectShadowRoots(root);
+    for (const sr of roots) {
+      try {
+        for (const el of sr.querySelectorAll(selector)) {
+          out.push(el);
+        }
+      } catch {
+        // Ignore detached shadow roots.
+      }
+    }
     return out;
   }
 
   // Drain any early streams buffered by media_hook.js before overlay.js loaded (zero race condition).
   const seenHookUrls = new Set();
   function drainHookBuffer() {
+    if (document.hidden) return;
     try {
       const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
       if (!rawBuf) return;
@@ -48,7 +80,7 @@
     }
   }
   drainHookBuffer();
-  setInterval(drainHookBuffer, 2500);
+  setInterval(drainHookBuffer, 3500);
 
   // Forward passive media detections from media_hook.js (MAIN world) to the service worker.
   window.addEventListener("message", (event) => {
@@ -93,6 +125,7 @@
       }
     }
     function scanFrameMedia() {
+      if (document.hidden) return;
       for (const el of querySelectorAllDeep(document, "video, audio")) {
         const isAudio = el.tagName === "AUDIO";
         if (el.currentSrc) reportUrl(el.currentSrc, isAudio);
@@ -102,12 +135,20 @@
         }
       }
     }
+    let frameScanTimer = null;
+    function scheduleFrameMediaScan() {
+      if (document.hidden || frameScanTimer !== null) return;
+      frameScanTimer = setTimeout(() => {
+        frameScanTimer = null;
+        scanFrameMedia();
+      }, 250);
+    }
     scanFrameMedia();
     document.addEventListener("play", scanFrameMedia, true);
     document.addEventListener("loadedmetadata", scanFrameMedia, true);
-    const frameObs = new MutationObserver(scanFrameMedia);
+    const frameObs = new MutationObserver(scheduleFrameMediaScan);
     frameObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
-    setInterval(scanFrameMedia, 2000);
+    setInterval(scanFrameMedia, 4000);
     return;
   }
 
@@ -2167,14 +2208,18 @@
     }
   }
 
+  let lastPointerHitTestAt = 0;
   document.addEventListener("pointermove", (e) => {
-    if (!isOverlayAllowed() || !settings.overlayImages) {
+    if (document.hidden || !isOverlayAllowed() || !settings.overlayImages) {
       if (hoveredImage) {
         hoveredImage = null;
         scheduleSync();
       }
       return;
     }
+    const now = performance.now();
+    if (now - lastPointerHitTestAt < 80) return;
+    lastPointerHitTestAt = now;
     const target = e.target;
     if (openEntry && e.composedPath) {
       const path = e.composedPath();
@@ -2206,8 +2251,17 @@
     }
   }, { passive: true, capture: true });
 
+  let mutationSyncTimer = null;
+  function scheduleMutationSync() {
+    if (document.hidden || mutationSyncTimer !== null) return;
+    mutationSyncTimer = setTimeout(() => {
+      mutationSyncTimer = null;
+      scheduleSync();
+    }, 150);
+  }
+
   function scheduleSync() {
-    if (rafPending) return;
+    if (document.hidden || rafPending) return;
     rafPending = true;
     requestAnimationFrame(syncOverlays);
   }
@@ -2232,8 +2286,8 @@
   window.addEventListener("scroll", scheduleSync, { passive: true, capture: true });
   window.addEventListener("resize", scheduleSync, { passive: true });
 
-  const observer = new MutationObserver(scheduleSync);
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "class", "style"] });
+  const observer = new MutationObserver(scheduleMutationSync);
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
 
   if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes) => {
@@ -2269,5 +2323,7 @@
     scheduleSync();
   });
 
-  setInterval(scheduleSync, 1500);
+  setInterval(() => {
+    if (!document.hidden) scheduleSync();
+  }, 3000);
 })();

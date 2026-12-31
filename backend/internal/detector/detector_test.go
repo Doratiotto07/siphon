@@ -3,6 +3,7 @@ package detector
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseYTDLPJSONSelectsBestResolutionAndThumb(t *testing.T) {
@@ -171,5 +172,23 @@ func TestFilterCandidatesUniversalAudioVideoplaybackAndHLS(t *testing.T) {
 	w := friendlyInspectWarning("yt-dlp failed: ERROR: [blogger.com] abc: Unable to extract JSON data; please report this issue on https://github.com/yt-dlp/yt-dlp/issues")
 	if strings.Contains(w, "github.com/yt-dlp") {
 		t.Fatalf("expected raw yt-dlp tracker message sanitized, got %q", w)
+	}
+}
+
+func TestServicePutEvictsOldestBeyondCap(t *testing.T) {
+	svc := NewService("yt-dlp", "ffmpeg", "ffprobe", t.TempDir(), nil, 0, 0)
+	base := time.Now().Add(-time.Hour)
+	first := svc.put(VideoItem{Title: "first", CreatedAt: base})
+	for i := 1; i <= maxCachedVideos+15; i++ {
+		svc.put(VideoItem{Title: "item", CreatedAt: base.Add(time.Duration(i) * time.Second)})
+	}
+	svc.mu.RLock()
+	count := len(svc.items)
+	svc.mu.RUnlock()
+	if count > maxCachedVideos {
+		t.Fatalf("cache grew past cap: got %d, max %d", count, maxCachedVideos)
+	}
+	if _, ok := svc.Get(first.ID); ok {
+		t.Fatalf("expected oldest item %q to be evicted", first.ID)
 	}
 }

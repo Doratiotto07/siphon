@@ -361,6 +361,21 @@ let updateBannerDismissedFor = "";
 let activeModalMode = ""; // "post-update" | "available" | "current"
 let activeModalReleaseUrl = "";
 let postUpdateChecked = false;
+let activeView = "downloads";
+let trayHidden = false;
+let uiVisible = !document.hidden;
+let orbTimerId = null;
+let statusTimerId = null;
+let lastAppliedLang = "";
+let lastSettingsSig = "";
+let lastDrivesSig = "";
+let lastHwSig = "";
+let lastDrivesFetchAt = 0;
+let lastRosePct = -1;
+let lastSparklineSig = "";
+let roseWheelRefs = null;
+let orbBufferCache = null;
+const downloadCardMap = new Map();
 
 function t(key) {
   const dict = I18N[state.language] || I18N["pt-BR"];
@@ -391,23 +406,39 @@ function formatLimitBadge(kbps) {
 }
 
 function switchView(viewName) {
+  activeView = viewName || "downloads";
   for (const btn of document.querySelectorAll(".nav-item")) {
-    btn.classList.toggle("is-active", btn.dataset.view === viewName);
+    btn.classList.toggle("is-active", btn.dataset.view === activeView);
   }
   for (const sec of document.querySelectorAll(".view")) {
-    sec.hidden = sec.id !== `view-${viewName}`;
+    sec.hidden = sec.id !== `view-${activeView}`;
   }
+  if (activeView === "settings" && (Date.now() - lastDrivesFetchAt > 30000 || drives.length === 0)) {
+    void refreshDrivesOnly();
+  }
+  if (activeView === "downloads" && uiVisible) {
+    drawPixelOrb();
+    drawSparkline(true);
+  }
+  syncBackgroundTimers();
 }
 
-function applyLanguage() {
-  document.documentElement.lang = state.language === "en" ? "en" : "pt-BR";
-  for (const el of document.querySelectorAll("[data-i18n]")) {
-    const key = el.getAttribute("data-i18n");
-    if (key) el.textContent = t(key);
+function applyLanguage(force = false, skipDownloads = false) {
+  const lang = state.language === "en" ? "en" : "pt-BR";
+  const langChanged = force || lang !== lastAppliedLang;
+  if (langChanged) {
+    lastAppliedLang = lang;
+    document.documentElement.lang = lang;
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.getAttribute("data-i18n");
+      if (key) el.textContent = t(key);
+    }
+    renderUpdateBanner();
   }
   renderBandwidthHint();
-  renderDownloads();
-  renderUpdateBanner();
+  if (langChanged && !skipDownloads) {
+    renderDownloads(false);
+  }
 }
 
 function renderBandwidthHint() {
@@ -427,11 +458,14 @@ function renderBandwidthHint() {
   }
 }
 
-function renderDrives() {
+function renderDrives(force = false) {
   const row = document.getElementById("settings-drives-row");
   if (!row) return;
-  row.innerHTML = "";
   const curVol = (state.downloadDir || "").slice(0, 2).toUpperCase();
+  const sig = `${curVol}|${drives.map((d) => `${d.root}:${d.freeGB.toFixed(0)}`).join(",")}`;
+  if (!force && sig === lastDrivesSig) return;
+  lastDrivesSig = sig;
+  row.innerHTML = "";
   for (const d of drives) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -447,7 +481,12 @@ function renderDrives() {
   }
 }
 
-function renderSettings() {
+function renderSettings(force = false, skipDownloads = false) {
+  const sig = JSON.stringify(state);
+  if (!force && sig === lastSettingsSig) {
+    return;
+  }
+  lastSettingsSig = sig;
   document.getElementById("sidebar-lang").value = state.language;
   document.getElementById("opt-lang").value = state.language;
   document.getElementById("quick-autostart").checked = Boolean(state.startWithWindows);
@@ -529,16 +568,19 @@ function renderSettings() {
 
   renderDrives();
   renderHardware();
-  applyLanguage();
+  applyLanguage(force, skipDownloads);
 }
 
-function renderHardware() {
+function renderHardware(force = false) {
   const row = document.getElementById("hw-chips-row");
   const sel = document.getElementById("opt-encoder");
   if (sel) sel.value = state.videoEncoder || "auto";
   if (!row) return;
-  row.innerHTML = "";
   const list = (hwCaps && Array.isArray(hwCaps.encoders)) ? hwCaps.encoders : [];
+  const sig = `${state.language}|${list.map((e) => `${e.id}:${e.available ? 1 : 0}`).join(",")}`;
+  if (!force && sig === lastHwSig) return;
+  lastHwSig = sig;
+  row.innerHTML = "";
   for (const enc of list) {
     const chip = document.createElement("span");
     chip.className = "hw-chip " + (enc.available ? "is-ok" : "is-off");
@@ -620,20 +662,13 @@ function createPixelKindIcon(kind) {
   return svg;
 }
 
-function renderRoseWheel(percent) {
-  const svg = document.getElementById("rose-wheel-svg");
-  const pctEl = document.getElementById("insp-percent");
-  const pct = Math.min(100, Math.max(0, Number(percent) || 0));
-  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
-  if (!svg) return;
-
+function initRoseWheel(svg) {
   const ns = "http://www.w3.org/2000/svg";
   while (svg.firstChild) svg.removeChild(svg.firstChild);
 
   const cx = 90;
   const cy = 90;
   const petals = 16;
-  const litCount = Math.round((pct / 100) * petals);
 
   // Outer dark-bronze gothic spiked wheel ring
   const outerRing = document.createElementNS(ns, "circle");
@@ -671,10 +706,11 @@ function renderRoseWheel(percent) {
     svg.appendChild(spike);
   }
 
-  // 16 faceted stained-glass jewel petals
+  const petalEls = [];
+  const hiEls = [];
+  // 16 faceted stained-glass jewel petals created once and updated in-place
   for (let i = 0; i < petals; i++) {
     const angle = (i / petals) * Math.PI * 2 - Math.PI / 2 + Math.PI / petals;
-    const isLit = i < litCount;
     const aL = angle - (Math.PI / petals) * 0.72;
     const aR = angle + (Math.PI / petals) * 0.72;
     const rIn = 39;
@@ -688,20 +724,21 @@ function renderRoseWheel(percent) {
 
     const petal = document.createElementNS(ns, "polygon");
     petal.setAttribute("points", `${p1} ${p2} ${p3} ${p4}`);
-    petal.setAttribute("fill", isLit ? (i % 2 === 0 ? "#f97316" : "#ff8c24") : "#1c1720");
-    petal.setAttribute("stroke", isLit ? "#ffe09e" : "#5e4636");
-    petal.setAttribute("stroke-width", isLit ? "1.6" : "1.2");
+    petal.setAttribute("fill", "#1c1720");
+    petal.setAttribute("stroke", "#5e4636");
+    petal.setAttribute("stroke-width", "1.2");
     svg.appendChild(petal);
+    petalEls.push(petal);
 
-    if (isLit) {
-      const hi = document.createElementNS(ns, "rect");
-      hi.setAttribute("x", (cx + Math.cos(angle) * (rMid - 2) - 2).toFixed(1));
-      hi.setAttribute("y", (cy + Math.sin(angle) * (rMid - 2) - 2).toFixed(1));
-      hi.setAttribute("width", "4");
-      hi.setAttribute("height", "4");
-      hi.setAttribute("fill", "#ffe09e");
-      svg.appendChild(hi);
-    }
+    const hi = document.createElementNS(ns, "rect");
+    hi.setAttribute("x", (cx + Math.cos(angle) * (rMid - 2) - 2).toFixed(1));
+    hi.setAttribute("y", (cy + Math.sin(angle) * (rMid - 2) - 2).toFixed(1));
+    hi.setAttribute("width", "4");
+    hi.setAttribute("height", "4");
+    hi.setAttribute("fill", "#ffe09e");
+    hi.style.display = "none";
+    svg.appendChild(hi);
+    hiEls.push(hi);
   }
 
   // Inner dark obsidian core ring
@@ -713,66 +750,144 @@ function renderRoseWheel(percent) {
   innerRing.setAttribute("stroke", "#a98661");
   innerRing.setAttribute("stroke-width", "4");
   svg.appendChild(innerRing);
+
+  return { petalEls, hiEls, lastLitCount: -1 };
 }
 
-function drawPixelOrb() {
-  const canvas = document.getElementById("orb-canvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+function renderRoseWheel(percent) {
+  const svg = document.getElementById("rose-wheel-svg");
+  const pctEl = document.getElementById("insp-percent");
+  const rounded = Math.round(Math.min(100, Math.max(0, Number(percent) || 0)));
+  if (rounded === lastRosePct && roseWheelRefs) return;
+  lastRosePct = rounded;
+  if (pctEl) pctEl.textContent = `${rounded}%`;
+  if (!svg) return;
 
+  if (!roseWheelRefs) {
+    roseWheelRefs = initRoseWheel(svg);
+  }
+  const litCount = Math.round((rounded / 100) * 16);
+  if (litCount === roseWheelRefs.lastLitCount) return;
+  roseWheelRefs.lastLitCount = litCount;
+
+  for (let i = 0; i < 16; i++) {
+    const isLit = i < litCount;
+    const petal = roseWheelRefs.petalEls[i];
+    const hi = roseWheelRefs.hiEls[i];
+    petal.setAttribute("fill", isLit ? (i % 2 === 0 ? "#f97316" : "#ff8c24") : "#1c1720");
+    petal.setAttribute("stroke", isLit ? "#ffe09e" : "#5e4636");
+    petal.setAttribute("stroke-width", isLit ? "1.6" : "1.2");
+    hi.style.display = isLit ? "" : "none";
+  }
+}
+
+function setPixelRGBA(buf, idx, r, g, b, a = 255) {
+  buf[idx] = r;
+  buf[idx + 1] = g;
+  buf[idx + 2] = b;
+  buf[idx + 3] = a;
+}
+
+function initOrbCache(canvas) {
+  const ctx = canvas.getContext("2d", { alpha: true });
+  if (!ctx) return null;
   const w = canvas.width;
   const h = canvas.height;
   const cx = w / 2;
   const cy = h / 2;
-  const rInner = 16;
+  const imgData = ctx.createImageData(w, h);
+  const basePixels = new Uint8ClampedArray(w * h * 4);
+  const innerPixels = [];
 
-  ctx.clearRect(0, 0, w, h);
-
-  // Fill pixel-by-pixel for authentic 16-bit dithering & crisp bronze ring
-  const fillLevelY = cy + rInner - Math.round(orbFillRatio * (rInner * 2));
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const dx = x - cx + 0.5;
       const dy = y - cy + 0.5;
       const dist = Math.sqrt(dx * dx + dy * dy);
-
+      const off = (y * w + x) * 4;
       if (dist > 20.5 && dist <= 22.2) {
-        ctx.fillStyle = "#0b080c";
-        ctx.fillRect(x, y, 1, 1);
+        setPixelRGBA(basePixels, off, 11, 8, 12);
       } else if (dist > 17.5 && dist <= 20.5) {
-        // Tarnished bronze gothic ring with metallic pixel shading
         const shade = dx + dy;
-        ctx.fillStyle = shade < -6 ? "#cfa97c" : shade < 6 ? "#8c6b4f" : "#443326";
-        ctx.fillRect(x, y, 1, 1);
+        if (shade < -6) setPixelRGBA(basePixels, off, 207, 169, 124);
+        else if (shade < 6) setPixelRGBA(basePixels, off, 140, 107, 79);
+        else setPixelRGBA(basePixels, off, 68, 51, 38);
       } else if (dist > 16.0 && dist <= 17.5) {
-        ctx.fillStyle = "#120d12";
-        ctx.fillRect(x, y, 1, 1);
+        setPixelRGBA(basePixels, off, 18, 13, 18);
       } else if (dist <= 16.0) {
-        const wave = Math.round(Math.sin((x * 0.45) + orbPhase) * 1.4);
-        const surfY = fillLevelY + wave;
-        if (y < surfY) {
-          // Dark glass upper hemisphere + crisp pixel specular glint
-          const isGlint = (x >= 13 && x <= 17 && y >= 13 && y <= 16 && (x + y) < 31);
-          ctx.fillStyle = isGlint ? "#d8c5b2" : ((x + y) % 4 === 0 ? "#241d26" : "#18131b");
-          ctx.fillRect(x, y, 1, 1);
-        } else if (y === surfY || y === surfY + 1) {
-          // Bright molten amber crest
-          ctx.fillStyle = y === surfY ? "#ffe09e" : "#ffb347";
-          ctx.fillRect(x, y, 1, 1);
-        } else {
-          // Dithered fiery orange liquid depth
-          const depth = (y - surfY) / Math.max(1, (cy + rInner) - surfY);
-          const dither = (x + y) % 2 === 0;
-          if (depth < 0.35) {
-            ctx.fillStyle = dither ? "#ff8c24" : "#f97316";
-          } else if (depth < 0.72) {
-            ctx.fillStyle = dither ? "#f97316" : "#c2410c";
-          } else {
-            ctx.fillStyle = dither ? "#9a3412" : "#6b2205";
-          }
-          ctx.fillRect(x, y, 1, 1);
-        }
+        innerPixels.push(x, y, off);
+      }
+    }
+  }
+
+  // Cardinal orange pixel gems on the bronze frame (N, S, E, W)
+  const gems = [[23, 2], [23, 44], [2, 23], [44, 23]];
+  const paintRect = (rx, ry, rw, rh, r, g, b) => {
+    for (let py = ry; py < ry + rh; py++) {
+      if (py < 0 || py >= h) continue;
+      for (let px = rx; px < rx + rw; px++) {
+        if (px < 0 || px >= w) continue;
+        setPixelRGBA(basePixels, (py * w + px) * 4, r, g, b);
+      }
+    }
+  };
+  for (const [gx, gy] of gems) {
+    paintRect(gx - 1, gy - 1, 4, 4, 11, 8, 12);
+    paintRect(gx, gy, 2, 2, 249, 115, 22);
+    paintRect(gx, gy, 1, 1, 255, 224, 158);
+  }
+
+  return { ctx, w, h, cx, cy, rInner: 16, imgData, basePixels, innerPixels: new Int32Array(innerPixels), waveByX: new Int8Array(w) };
+}
+
+function drawPixelOrb() {
+  const canvas = document.getElementById("orb-canvas");
+  if (!canvas) return;
+  if (!orbBufferCache) {
+    orbBufferCache = initOrbCache(canvas);
+    if (!orbBufferCache) return;
+  }
+
+  const { ctx, w, h, cy, rInner, imgData, basePixels, innerPixels, waveByX } = orbBufferCache;
+  const data = imgData.data;
+  data.set(basePixels);
+
+  const fillLevelY = cy + rInner - Math.round(orbFillRatio * (rInner * 2));
+  for (let x = 0; x < w; x++) {
+    waveByX[x] = Math.round(Math.sin(x * 0.45 + orbPhase) * 1.4);
+  }
+
+  const bottomY = cy + rInner;
+  for (let i = 0; i < innerPixels.length; i += 3) {
+    const x = innerPixels[i];
+    const y = innerPixels[i + 1];
+    const off = innerPixels[i + 2];
+    const surfY = fillLevelY + waveByX[x];
+    if (y < surfY) {
+      if (x >= 13 && x <= 17 && y >= 13 && y <= 16 && (x + y) < 31) {
+        setPixelRGBA(data, off, 216, 197, 178);
+      } else if (((x + y) & 3) === 0) {
+        setPixelRGBA(data, off, 36, 29, 38);
+      } else {
+        setPixelRGBA(data, off, 24, 19, 27);
+      }
+    } else if (y === surfY) {
+      setPixelRGBA(data, off, 255, 224, 158);
+    } else if (y === surfY + 1) {
+      setPixelRGBA(data, off, 255, 179, 71);
+    } else {
+      const denom = bottomY - surfY;
+      const depth = (y - surfY) / (denom > 1 ? denom : 1);
+      const dither = ((x + y) & 1) === 0;
+      if (depth < 0.35) {
+        if (dither) setPixelRGBA(data, off, 255, 140, 36);
+        else setPixelRGBA(data, off, 249, 115, 22);
+      } else if (depth < 0.72) {
+        if (dither) setPixelRGBA(data, off, 249, 115, 22);
+        else setPixelRGBA(data, off, 194, 65, 12);
+      } else {
+        if (dither) setPixelRGBA(data, off, 154, 52, 18);
+        else setPixelRGBA(data, off, 107, 34, 5);
       }
     }
   }
@@ -782,25 +897,28 @@ function drawPixelOrb() {
   const b1y = Math.max(fillLevelY + 2, Math.min(36, 36 - Math.floor((orbPhase * 3) % 14)));
   const b2x = 28 + Math.round(Math.cos(orbPhase * 0.9) * 2);
   const b2y = Math.max(fillLevelY + 3, Math.min(35, 35 - Math.floor(((orbPhase + 2) * 2.5) % 12)));
-  ctx.fillStyle = "#ffe09e";
-  ctx.fillRect(b1x, b1y, 2, 2);
-  ctx.fillRect(b2x, b2y, 1, 1);
-
-  // Cardinal orange pixel gems on the bronze frame (N, S, E, W)
-  const gems = [[23, 2], [23, 44], [2, 23], [44, 23]];
-  for (const [gx, gy] of gems) {
-    ctx.fillStyle = "#0b080c";
-    ctx.fillRect(gx - 1, gy - 1, 4, 4);
-    ctx.fillStyle = "#f97316";
-    ctx.fillRect(gx, gy, 2, 2);
-    ctx.fillStyle = "#ffe09e";
-    ctx.fillRect(gx, gy, 1, 1);
+  for (let dy = 0; dy < 2; dy++) {
+    for (let dx = 0; dx < 2; dx++) {
+      const px = b1x + dx;
+      const py = b1y + dy;
+      if (px >= 0 && px < w && py >= 0 && py < h) {
+        setPixelRGBA(data, (py * w + px) * 4, 255, 224, 158);
+      }
+    }
   }
+  if (b2x >= 0 && b2x < w && b2y >= 0 && b2y < h) {
+    setPixelRGBA(data, (b2y * w + b2x) * 4, 255, 224, 158);
+  }
+
+  ctx.putImageData(imgData, 0, 0);
 }
 
-function drawSparkline() {
+function drawSparkline(force = false) {
   const canvas = document.getElementById("sparkline-canvas");
   if (!canvas) return;
+  const sig = speedHistory.join(",");
+  if (!force && sig === lastSparklineSig) return;
+  lastSparklineSig = sig;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
@@ -920,7 +1038,163 @@ function renderInspector(allItems) {
   }
 }
 
-function renderDownloads() {
+function createDownloadCard(it) {
+  const card = document.createElement("article");
+  card.className = "dl-card";
+  card.dataset.dlId = it.id;
+  card.addEventListener("click", (e) => {
+    if (e.target && e.target.closest("button")) return;
+    selectedDownloadId = card.dataset.dlId || "";
+    renderDownloads(false);
+  });
+
+  const badgeFrame = document.createElement("div");
+  badgeFrame.className = "dl-badge-frame";
+  badgeFrame.appendChild(createPixelKindIcon(it.kind));
+
+  const mainCol = document.createElement("div");
+  mainCol.className = "dl-card-main";
+
+  const top = document.createElement("div");
+  top.className = "dl-card-top";
+  const titleEl = document.createElement("div");
+  titleEl.className = "dl-card-title";
+  const topRight = document.createElement("div");
+  topRight.className = "dl-card-top-right";
+  const rightMetaEl = document.createElement("span");
+  topRight.appendChild(rightMetaEl);
+  top.append(titleEl, topRight);
+
+  const spearRow = document.createElement("div");
+  spearRow.className = "dl-spear-row";
+  const pctLabelEl = document.createElement("span");
+  pctLabelEl.className = "dl-pct-label";
+  const track = document.createElement("div");
+  track.className = "dl-progress-track";
+  const fillEl = document.createElement("div");
+  fillEl.className = "dl-progress-fill";
+  track.appendChild(fillEl);
+  spearRow.append(pctLabelEl, track);
+
+  const foot = document.createElement("div");
+  foot.className = "dl-card-foot";
+  const metaEl = document.createElement("span");
+  const actionsEl = document.createElement("div");
+  actionsEl.className = "dl-card-actions";
+  foot.append(metaEl, actionsEl);
+
+  const errEl = document.createElement("div");
+  errEl.className = "dl-err-msg";
+  errEl.hidden = true;
+
+  mainCol.append(top, spearRow, foot, errEl);
+  card.append(badgeFrame, mainCol);
+
+  return {
+    card,
+    badgeFrame,
+    titleEl,
+    rightMetaEl,
+    pctLabelEl,
+    fillEl,
+    metaEl,
+    actionsEl,
+    errEl,
+    lastKind: String(it.kind || "file"),
+    lastActionKey: ""
+  };
+}
+
+function updateDownloadCard(ref, it) {
+  const pct = Math.min(100, Math.max(0, Number(it.percent) || 0));
+  const isDone = it.state === "completed";
+
+  ref.card.classList.toggle("is-selected", it.id === selectedDownloadId);
+  ref.badgeFrame.classList.toggle("is-done", isDone);
+  const kindStr = String(it.kind || "file");
+  if (ref.lastKind !== kindStr) {
+    ref.lastKind = kindStr;
+    ref.badgeFrame.innerHTML = "";
+    ref.badgeFrame.appendChild(createPixelKindIcon(it.kind));
+  }
+
+  const nextTitle = it.filename || it.title || it.url;
+  if (ref.titleEl.textContent !== nextTitle) ref.titleEl.textContent = nextTitle;
+  const nextTip = it.finalPath || it.url || "";
+  if (ref.titleEl.title !== nextTip) ref.titleEl.title = nextTip;
+
+  let nextRightMeta;
+  if (isDone) {
+    nextRightMeta = `DONE · ${formatBytes(it.totalBytes || it.downloadedBytes)}`;
+  } else if (it.speedText) {
+    nextRightMeta = `${it.speedText.toUpperCase()} · ${it.connections || 1}X`;
+  } else {
+    nextRightMeta = `${stateLabel(it.state).toUpperCase()} · ${it.connections || 1}X`;
+  }
+  if (ref.rightMetaEl.textContent !== nextRightMeta) ref.rightMetaEl.textContent = nextRightMeta;
+
+  ref.pctLabelEl.classList.toggle("is-done", isDone);
+  const nextPctText = `${Math.round(pct)}%`;
+  if (ref.pctLabelEl.textContent !== nextPctText) ref.pctLabelEl.textContent = nextPctText;
+
+  ref.fillEl.classList.toggle("is-zero", pct <= 0.2);
+  ref.fillEl.classList.toggle("is-done", isDone);
+  ref.fillEl.classList.toggle("is-err", !isDone && it.state === "failed");
+  ref.fillEl.classList.toggle("is-paused", !isDone && it.state === "paused");
+  const nextWidth = `${pct.toFixed(1)}%`;
+  if (ref.fillEl.style.width !== nextWidth) ref.fillEl.style.width = nextWidth;
+
+  const metaParts = [stateLabel(it.state)];
+  if (it.totalBytes > 0) metaParts.push(`${formatBytes(it.downloadedBytes)} / ${formatBytes(it.totalBytes)}`);
+  else if (it.downloadedBytes > 0) metaParts.push(formatBytes(it.downloadedBytes));
+  if (it.etaText) metaParts.push(`ETA ${it.etaText}`);
+  const nextMeta = metaParts.join(" · ");
+  if (ref.metaEl.textContent !== nextMeta) ref.metaEl.textContent = nextMeta;
+
+  const actionKey = `${state.language}|${it.state}|${it.finalPath || ""}|${it.targetDir || ""}`;
+  if (ref.lastActionKey !== actionKey) {
+    ref.lastActionKey = actionKey;
+    ref.actionsEl.innerHTML = "";
+    const mkBtn = (label, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn btn-secondary btn-xs";
+      b.textContent = label;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        fn();
+      });
+      return b;
+    };
+    const itemId = it.id;
+    const itemFinal = it.finalPath;
+    const itemFolder = it.finalPath || it.targetDir;
+    if (it.state === "downloading" || it.state === "queued" || it.state === "merging") {
+      ref.actionsEl.appendChild(mkBtn(t("pause"), () => api && api.PauseDownload(itemId)));
+    } else if (it.state === "paused") {
+      ref.actionsEl.appendChild(mkBtn(t("resume"), () => api && api.ResumeDownload(itemId)));
+    } else if (it.state === "failed" || it.state === "canceled") {
+      ref.actionsEl.appendChild(mkBtn(t("retry"), () => api && api.RetryDownload(itemId)));
+    }
+    if (isDone && itemFinal) {
+      ref.actionsEl.appendChild(mkBtn(t("openFile"), () => api && api.OpenFileInOS(itemFinal)));
+    }
+    if (itemFolder) {
+      ref.actionsEl.appendChild(mkBtn(t("folder"), () => api && api.OpenFolder(itemFolder)));
+    }
+    ref.actionsEl.appendChild(mkBtn(t("remove"), () => api && api.RemoveDownload(itemId, false)));
+  }
+
+  if (it.error) {
+    ref.errEl.hidden = false;
+    if (ref.errEl.textContent !== it.error) ref.errEl.textContent = it.error;
+  } else {
+    ref.errEl.hidden = true;
+    ref.errEl.textContent = "";
+  }
+}
+
+function renderDownloads(recordSpeedSample = true) {
   const allItems = Array.isArray(queueSnap.items) ? queueSnap.items : [];
   const badge = document.getElementById("nav-dl-badge");
   const activeCount = Number(queueSnap.activeCount) || 0;
@@ -972,14 +1246,23 @@ function renderDownloads() {
       : `${activeCount} ativos · ${queuedCount} na fila · ${allItems.length} no total`;
   }
 
-  speedHistory.push(bps);
-  if (speedHistory.length > 36) speedHistory.shift();
-  drawSparkline();
+  if (recordSpeedSample && (bps > 0 || speedHistory[speedHistory.length - 1] !== 0)) {
+    speedHistory.push(bps);
+    if (speedHistory.length > 36) speedHistory.shift();
+  }
+  if (uiVisible && activeView === "downloads") {
+    drawSparkline();
+  }
 
-  orbFillRatio = activeForPct > 0
+  const nextFillRatio = activeForPct > 0
     ? Math.max(0.18, Math.min(0.92, (pctSum / activeForPct) / 100))
     : (allItems.some((it) => it.state === "completed") ? 0.62 : 0.42);
-  drawPixelOrb();
+  const fillChanged = Math.abs(nextFillRatio - orbFillRatio) > 0.005;
+  orbFillRatio = nextFillRatio;
+  if (uiVisible && activeView === "downloads" && (fillChanged || !orbBufferCache)) {
+    drawPixelOrb();
+  }
+  syncBackgroundTimers();
 
   const limitEl = document.getElementById("dl-limit-badge");
   if (limitEl) limitEl.textContent = formatLimitBadge(queueSnap.bandwidthLimitKBps);
@@ -990,7 +1273,6 @@ function renderDownloads() {
   renderInspector(allItems);
 
   const list = document.getElementById("downloads-list");
-  list.innerHTML = "";
   const query = dlSearch.trim().toLowerCase();
   const filtered = allItems.filter((it) => {
     if (dlCategory && String(it.kind || "file").toLowerCase() !== dlCategory) return false;
@@ -1007,119 +1289,43 @@ function renderDownloads() {
   });
 
   if (filtered.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "dl-empty";
-    empty.textContent = t("emptyDownloads");
-    list.appendChild(empty);
+    downloadCardMap.clear();
+    let emptyEl = list.querySelector(".dl-empty");
+    if (!emptyEl || list.children.length !== 1) {
+      list.innerHTML = "";
+      emptyEl = document.createElement("div");
+      emptyEl.className = "dl-empty";
+      list.appendChild(emptyEl);
+    }
+    const emptyText = t("emptyDownloads");
+    if (emptyEl.textContent !== emptyText) emptyEl.textContent = emptyText;
     return;
   }
 
-  for (const it of filtered) {
-    const pct = Math.min(100, Math.max(0, Number(it.percent) || 0));
-    const isDone = it.state === "completed";
+  const staleEmpty = list.querySelector(".dl-empty");
+  if (staleEmpty) staleEmpty.remove();
 
-    const card = document.createElement("article");
-    card.className = "dl-card" + (it.id === selectedDownloadId ? " is-selected" : "");
-    card.addEventListener("click", (e) => {
-      if (e.target && e.target.closest("button")) return;
-      selectedDownloadId = it.id;
-      renderDownloads();
-    });
-
-    const badgeFrame = document.createElement("div");
-    badgeFrame.className = "dl-badge-frame" + (isDone ? " is-done" : "");
-    badgeFrame.appendChild(createPixelKindIcon(it.kind));
-
-    const mainCol = document.createElement("div");
-    mainCol.className = "dl-card-main";
-
-    const top = document.createElement("div");
-    top.className = "dl-card-top";
-    const title = document.createElement("div");
-    title.className = "dl-card-title";
-    title.textContent = it.filename || it.title || it.url;
-    title.title = it.finalPath || it.url;
-
-    const topRight = document.createElement("div");
-    topRight.className = "dl-card-top-right";
-    const rightMeta = document.createElement("span");
-    if (isDone) {
-      rightMeta.textContent = `DONE · ${formatBytes(it.totalBytes || it.downloadedBytes)}`;
-    } else if (it.speedText) {
-      rightMeta.textContent = `${it.speedText.toUpperCase()} · ${it.connections || 1}X`;
-    } else {
-      rightMeta.textContent = `${stateLabel(it.state).toUpperCase()} · ${it.connections || 1}X`;
+  const keepIds = new Set();
+  for (const it of filtered) keepIds.add(it.id);
+  for (const [id, ref] of downloadCardMap.entries()) {
+    if (!keepIds.has(id)) {
+      ref.card.remove();
+      downloadCardMap.delete(id);
     }
-    topRight.appendChild(rightMeta);
-    top.append(title, topRight);
+  }
 
-    const spearRow = document.createElement("div");
-    spearRow.className = "dl-spear-row";
-    const pctLabel = document.createElement("span");
-    pctLabel.className = "dl-pct-label" + (isDone ? " is-done" : "");
-    pctLabel.textContent = `${Math.round(pct)}%`;
-
-    const track = document.createElement("div");
-    track.className = "dl-progress-track";
-    const fill = document.createElement("div");
-    fill.className = "dl-progress-fill";
-    if (pct <= 0.2) fill.classList.add("is-zero");
-    if (isDone) fill.classList.add("is-done");
-    else if (it.state === "failed") fill.classList.add("is-err");
-    else if (it.state === "paused") fill.classList.add("is-paused");
-    fill.style.width = `${pct.toFixed(1)}%`;
-    track.appendChild(fill);
-    spearRow.append(pctLabel, track);
-
-    const foot = document.createElement("div");
-    foot.className = "dl-card-foot";
-    const metaParts = [stateLabel(it.state)];
-    if (it.totalBytes > 0) metaParts.push(`${formatBytes(it.downloadedBytes)} / ${formatBytes(it.totalBytes)}`);
-    else if (it.downloadedBytes > 0) metaParts.push(formatBytes(it.downloadedBytes));
-    if (it.etaText) metaParts.push(`ETA ${it.etaText}`);
-    const meta = document.createElement("span");
-    meta.textContent = metaParts.join(" · ");
-
-    const actions = document.createElement("div");
-    actions.className = "dl-card-actions";
-    const mkBtn = (label, fn) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn btn-secondary btn-xs";
-      b.textContent = label;
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        fn();
-      });
-      return b;
-    };
-
-    if (it.state === "downloading" || it.state === "queued" || it.state === "merging") {
-      actions.appendChild(mkBtn(t("pause"), () => api && api.PauseDownload(it.id)));
-    } else if (it.state === "paused") {
-      actions.appendChild(mkBtn(t("resume"), () => api && api.ResumeDownload(it.id)));
-    } else if (it.state === "failed" || it.state === "canceled") {
-      actions.appendChild(mkBtn(t("retry"), () => api && api.RetryDownload(it.id)));
+  for (let i = 0; i < filtered.length; i++) {
+    const it = filtered[i];
+    let ref = downloadCardMap.get(it.id);
+    if (!ref) {
+      ref = createDownloadCard(it);
+      downloadCardMap.set(it.id, ref);
     }
-    if (isDone && it.finalPath) {
-      actions.appendChild(mkBtn(t("openFile"), () => api && api.OpenFileInOS(it.finalPath)));
+    updateDownloadCard(ref, it);
+    const curAtIdx = list.children[i];
+    if (curAtIdx !== ref.card) {
+      list.insertBefore(ref.card, curAtIdx || null);
     }
-    if (it.finalPath || it.targetDir) {
-      actions.appendChild(mkBtn(t("folder"), () => api && api.OpenFolder(it.finalPath || it.targetDir)));
-    }
-    actions.appendChild(mkBtn(t("remove"), () => api && api.RemoveDownload(it.id, false)));
-    foot.append(meta, actions);
-
-    mainCol.append(top, spearRow, foot);
-    if (it.error) {
-      const errEl = document.createElement("div");
-      errEl.className = "dl-err-msg";
-      errEl.textContent = it.error;
-      mainCol.appendChild(errEl);
-    }
-
-    card.append(badgeFrame, mainCol);
-    list.appendChild(card);
   }
 }
 
@@ -1177,6 +1383,30 @@ async function savePatch(patch) {
   }
 }
 
+async function refreshStatusOnly() {
+  if (!api || !api.GetStatus) return;
+  try {
+    const st = await api.GetStatus();
+    renderStatus(st);
+  } catch (err) {
+    console.error("refreshStatusOnly failed:", err);
+  }
+}
+
+async function refreshDrivesOnly() {
+  if (!api || !api.ListDrives) return;
+  try {
+    const drv = await api.ListDrives();
+    if (Array.isArray(drv)) {
+      drives = drv;
+      lastDrivesFetchAt = Date.now();
+      renderDrives();
+    }
+  } catch (err) {
+    console.error("refreshDrivesOnly failed:", err);
+  }
+}
+
 async function refreshAll() {
   if (!api) return;
   try {
@@ -1188,12 +1418,15 @@ async function refreshAll() {
       api.DetectHardware ? api.DetectHardware(false) : null
     ]);
     if (cfg) state = { ...state, ...cfg };
-    if (Array.isArray(drv)) drives = drv;
+    if (Array.isArray(drv)) {
+      drives = drv;
+      lastDrivesFetchAt = Date.now();
+    }
     if (snap) queueSnap = snap;
     if (hw) hwCaps = hw;
-    renderSettings();
+    renderSettings(false, true);
     renderStatus(st);
-    renderDownloads();
+    renderDownloads(false);
   } catch (err) {
     console.error("refreshAll failed:", err);
   }
@@ -1287,7 +1520,12 @@ document.getElementById("reprobe-hw-btn").addEventListener("click", async () => 
 const winMinBtn = document.getElementById("win-min-btn");
 const winMaxBtn = document.getElementById("win-max-btn");
 const winCloseBtn = document.getElementById("win-close-btn");
-if (winMinBtn) winMinBtn.addEventListener("click", () => window.runtime && window.runtime.WindowMinimise && window.runtime.WindowMinimise());
+if (winMinBtn) winMinBtn.addEventListener("click", () => {
+  uiVisible = false;
+  syncBackgroundTimers();
+  if (window.runtime && window.runtime.WindowMinimise) window.runtime.WindowMinimise();
+  if (api && api.NotifyWindowMinimized) void api.NotifyWindowMinimized();
+});
 if (winMaxBtn) winMaxBtn.addEventListener("click", () => window.runtime && window.runtime.WindowToggleMaximise && window.runtime.WindowToggleMaximise());
 if (winCloseBtn) winCloseBtn.addEventListener("click", () => window.runtime && window.runtime.Quit && window.runtime.Quit());
 
@@ -1359,7 +1597,7 @@ document.getElementById("open-ext-folder-btn").addEventListener("click", () => {
   }
 });
 
-  if (window.runtime && window.runtime.EventsOn) {
+if (window.runtime && window.runtime.EventsOn) {
   window.runtime.EventsOn("settings:updated", (next) => {
     if (next) {
       state = { ...state, ...next };
@@ -1369,7 +1607,16 @@ document.getElementById("open-ext-folder-btn").addEventListener("click", () => {
   window.runtime.EventsOn("queue:updated", (snap) => {
     if (snap) {
       queueSnap = snap;
-      renderDownloads();
+      if (uiVisible) {
+        renderDownloads(true);
+      } else {
+        const badge = document.getElementById("nav-dl-badge");
+        const activeCount = Number(queueSnap.activeCount) || 0;
+        if (badge) {
+          badge.hidden = activeCount <= 0;
+          badge.textContent = String(activeCount);
+        }
+      }
     }
   });
   window.runtime.EventsOn("update:available", (info) => {
@@ -1380,6 +1627,20 @@ document.getElementById("open-ext-folder-btn").addEventListener("click", () => {
   });
   window.runtime.EventsOn("update:progress", (prog) => {
     if (prog) renderUpdateProgress(prog);
+  });
+  window.runtime.EventsOn("window:hidden", () => {
+    trayHidden = true;
+    uiVisible = false;
+    syncBackgroundTimers();
+  });
+  window.runtime.EventsOn("window:shown", () => {
+    trayHidden = false;
+    uiVisible = !document.hidden;
+    renderDownloads(false);
+    drawPixelOrb();
+    drawSparkline(true);
+    void refreshStatusOnly();
+    syncBackgroundTimers();
   });
 }
 
@@ -1476,7 +1737,7 @@ function openChangelogModal(mode, data) {
   const installBtn = document.getElementById("changelog-install-btn");
   const bodyEl = document.getElementById("changelog-body");
 
-  const ver = data.version || data.latestVersion || "1.3.0";
+  const ver = data.version || data.latestVersion || "1.3.1";
   const fromVer = data.fromVersion || "";
 
   if (mode === "post-update") {
@@ -1534,7 +1795,7 @@ function renderUpdateBanner() {
   if (dot) dot.hidden = !hasUpdate;
 
   if (settingsTitle) {
-    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.0"}`;
+    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.1"}`;
   }
   if (settingsDesc) {
     if (latestUpdateInfo.error) {
@@ -1758,13 +2019,77 @@ if (sbLimitRange) {
   });
 }
 
-drawPixelOrb();
-drawSparkline();
-renderRoseWheel(0);
-setInterval(() => {
-  orbPhase += 0.35;
-  drawPixelOrb();
-}, 240);
+let orbTimerIntervalMs = 0;
 
-void refreshAll().then(() => void checkPostUpdateOnce());
-setInterval(() => void refreshAll(), 5000);
+function isOrbAnimationNeeded() {
+  return !trayHidden && uiVisible && !document.hidden && activeView === "downloads";
+}
+
+function syncBackgroundTimers() {
+  if (isOrbAnimationNeeded()) {
+    const desiredMs = (Number(queueSnap.activeCount) || 0) > 0 ? 240 : 300;
+    if (orbTimerId === null || orbTimerIntervalMs !== desiredMs) {
+      if (orbTimerId !== null) clearInterval(orbTimerId);
+      orbTimerIntervalMs = desiredMs;
+      orbTimerId = setInterval(() => {
+        if (!isOrbAnimationNeeded()) {
+          syncBackgroundTimers();
+          return;
+        }
+        orbPhase += 0.35;
+        drawPixelOrb();
+      }, desiredMs);
+    }
+  } else if (orbTimerId !== null) {
+    clearInterval(orbTimerId);
+    orbTimerId = null;
+    orbTimerIntervalMs = 0;
+  }
+
+  if (!trayHidden && uiVisible && !document.hidden) {
+    if (statusTimerId === null) {
+      statusTimerId = setInterval(() => {
+        if (trayHidden || !uiVisible || document.hidden) {
+          syncBackgroundTimers();
+          return;
+        }
+        void refreshStatusOnly();
+      }, 15000);
+    }
+  } else if (statusTimerId !== null) {
+    clearInterval(statusTimerId);
+    statusTimerId = null;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || trayHidden) {
+    uiVisible = false;
+    syncBackgroundTimers();
+  } else {
+    uiVisible = true;
+    renderDownloads(false);
+    drawPixelOrb();
+    drawSparkline(true);
+    void refreshStatusOnly();
+    syncBackgroundTimers();
+  }
+});
+
+drawPixelOrb();
+drawSparkline(true);
+renderRoseWheel(0);
+
+(async () => {
+  if (api && api.IsWindowHidden) {
+    try {
+      if (await api.IsWindowHidden()) {
+        trayHidden = true;
+        uiVisible = false;
+      }
+    } catch (_) { /* ignore */ }
+  }
+  await refreshAll();
+  await checkPostUpdateOnce();
+  syncBackgroundTimers();
+})();

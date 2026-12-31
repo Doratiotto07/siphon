@@ -118,14 +118,15 @@ type Service struct {
 	accel     *accel.Downloader
 	limiter   *throttle.Limiter
 
-	mu          sync.Mutex
-	items       map[string]*Item
-	cancels     map[string]context.CancelFunc
-	subscribers map[chan Snapshot]struct{}
-	onUpdate    func(Snapshot)
-	onComplete  func(Item)
-	lastPersist time.Time
-	closed      bool
+	mu            sync.Mutex
+	items         map[string]*Item
+	cancels       map[string]context.CancelFunc
+	subscribers   map[chan Snapshot]struct{}
+	onUpdate      func(Snapshot)
+	onComplete    func(Item)
+	lastPersist   time.Time
+	lastBroadcast time.Time
+	closed        bool
 }
 
 func DefaultStorePath() string {
@@ -216,6 +217,18 @@ func (s *Service) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snapshotLocked()
+}
+
+func (s *Service) ActiveCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, it := range s.items {
+		if it.State == StateDownloading || it.State == StateMerging {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Item, error) {
@@ -961,8 +974,13 @@ func (s *Service) snapshotLocked() Snapshot {
 	}
 }
 
-func (s *Service) broadcast(_ bool) {
+func (s *Service) broadcast(throttled bool) {
 	s.mu.Lock()
+	if throttled && time.Since(s.lastBroadcast) < 250*time.Millisecond {
+		s.mu.Unlock()
+		return
+	}
+	s.lastBroadcast = time.Now()
 	snap := s.snapshotLocked()
 	cb := s.onUpdate
 	subs := make([]chan Snapshot, 0, len(s.subscribers))
@@ -1009,7 +1027,7 @@ func (s *Service) load() {
 }
 
 func (s *Service) persistLocked(force bool) {
-	if !force && time.Since(s.lastPersist) < 750*time.Millisecond {
+	if !force && time.Since(s.lastPersist) < 2*time.Second {
 		return
 	}
 	list := make([]Item, 0, len(s.items))
@@ -1019,7 +1037,7 @@ func (s *Service) persistLocked(force bool) {
 	if err := os.MkdirAll(filepath.Dir(s.storePath), 0o755); err != nil {
 		return
 	}
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := json.Marshal(list)
 	if err != nil {
 		return
 	}

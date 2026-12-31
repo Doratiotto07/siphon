@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.3.0"
+const appVersion = "1.3.1"
 
 type DriveInfo struct {
 	Root    string  `json:"root"`
@@ -50,12 +51,44 @@ type ExportResult struct {
 }
 
 type App struct {
-	ctx       context.Context
-	extZip    []byte
-	eng       *engine.Engine
-	tray      *systemTray
-	updater   *updaterService
-	forceQuit atomic.Bool
+	ctx             context.Context
+	extZip          []byte
+	eng             *engine.Engine
+	tray            *systemTray
+	updater         *updaterService
+	forceQuit       atomic.Bool
+	windowHidden    atomic.Bool
+	autostartMu     sync.RWMutex
+	autostartCached bool
+	autostartLoaded bool
+}
+
+func (a *App) setInitiallyHidden(hidden bool) {
+	a.windowHidden.Store(hidden)
+}
+
+func (a *App) IsWindowHidden() bool {
+	return a.windowHidden.Load()
+}
+
+func (a *App) setCachedAutostart(enabled bool) {
+	a.autostartMu.Lock()
+	a.autostartCached = enabled
+	a.autostartLoaded = true
+	a.autostartMu.Unlock()
+}
+
+func (a *App) getCachedAutostart() bool {
+	a.autostartMu.RLock()
+	loaded := a.autostartLoaded
+	val := a.autostartCached
+	a.autostartMu.RUnlock()
+	if loaded {
+		return val
+	}
+	enabled, _ := getStartWithWindows()
+	a.setCachedAutostart(enabled)
+	return enabled
 }
 
 func NewApp(extZip []byte) *App {
@@ -79,6 +112,7 @@ func (a *App) startup(ctx context.Context) {
 
 	// Reconcile registry autostart status into settings store.
 	if enabled, err := getStartWithWindows(); err == nil {
+		a.setCachedAutostart(enabled)
 		cur := a.eng.GetSettings()
 		if cur.StartWithWindows != enabled {
 			cur.StartWithWindows = enabled
@@ -114,6 +148,8 @@ func (a *App) startup(ctx context.Context) {
 	if err := a.eng.Start(func(next engine.Settings) {
 		if err := setStartWithWindows(next.StartWithWindows, next.StartMinimized); err != nil {
 			log.Printf("autostart sync warning: %v", err)
+		} else {
+			a.setCachedAutostart(next.StartWithWindows)
 		}
 		if a.tray != nil {
 			a.tray.updateSettings(next.Language, next.StartWithWindows)
@@ -148,6 +184,24 @@ func (a *App) startup(ctx context.Context) {
 	})
 
 	go a.runUpdateLoop(ctx)
+
+	if a.windowHidden.Load() {
+		go a.scheduleBackgroundTrim(2500 * time.Millisecond)
+	} else {
+		go func() {
+			time.Sleep(2500 * time.Millisecond)
+			debug.FreeOSMemory()
+		}()
+	}
+}
+
+func (a *App) scheduleBackgroundTrim(delay time.Duration) {
+	time.Sleep(delay)
+	if !a.windowHidden.Load() {
+		return
+	}
+	debug.FreeOSMemory()
+	trimProcessTreeMemory()
 }
 
 func (a *App) runUpdateLoop(ctx context.Context) {
@@ -315,7 +369,10 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		return false
 	}
 	if a.eng.GetSettings().RunInBackground && a.tray != nil {
+		a.windowHidden.Store(true)
+		runtime.EventsEmit(ctx, "window:hidden", true)
 		runtime.WindowHide(ctx)
+		go a.scheduleBackgroundTrim(350 * time.Millisecond)
 		return true
 	}
 	return false
@@ -332,10 +389,20 @@ func (a *App) shutdown(_ context.Context) {
 }
 
 func (a *App) ShowWindow() {
+	a.windowHidden.Store(false)
 	if a.ctx != nil {
 		runtime.WindowShow(a.ctx)
 		runtime.WindowUnminimise(a.ctx)
+		runtime.EventsEmit(a.ctx, "window:shown", true)
 	}
+}
+
+func (a *App) NotifyWindowMinimized() {
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		debug.FreeOSMemory()
+		trimProcessTreeMemory()
+	}()
 }
 
 func (a *App) QuitApp() {
@@ -349,7 +416,7 @@ func (a *App) GetStatus() AppStatus {
 	up, errMsg := a.eng.Status()
 	ytVer := probeVersion(a.eng.YTDLPBin(), "--version")
 	ffVer := probeVersion(a.eng.FFmpegBin(), "-version")
-	autostart, _ := getStartWithWindows()
+	autostart := a.getCachedAutostart()
 
 	return AppStatus{
 		Version:             appVersion,
@@ -376,6 +443,7 @@ func (a *App) SaveSettings(next engine.Settings) (engine.Settings, error) {
 	if err := setStartWithWindows(next.StartWithWindows, next.StartMinimized); err != nil {
 		return engine.Settings{}, fmt.Errorf("autostart error: %w", err)
 	}
+	a.setCachedAutostart(next.StartWithWindows)
 	saved, err := a.eng.SaveSettings(next)
 	if err == nil && a.tray != nil {
 		a.tray.updateSettings(saved.Language, saved.StartWithWindows)
@@ -565,35 +633,63 @@ func unzipSecure(data []byte, destDir string) error {
 var (
 	probeCacheMu sync.Mutex
 	probeCache   = make(map[string]struct {
-		val   string
-		until time.Time
+		val        string
+		until      time.Time
+		refreshing bool
 	})
 )
 
-func probeVersion(bin, flag string) string {
-	key := bin + "|" + flag
-	probeCacheMu.Lock()
-	if c, ok := probeCache[key]; ok && time.Now().Before(c.until) {
-		probeCacheMu.Unlock()
-		return c.val
-	}
-	probeCacheMu.Unlock()
-
+func execProbeVersion(bin, flag string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, flag)
 	configureHiddenCmd(cmd)
 	out, err := cmd.Output()
-	val := ""
-	if err == nil {
-		line := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
-		val = strings.TrimSpace(line)
+	if err != nil {
+		return ""
 	}
+	line := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
+	return strings.TrimSpace(line)
+}
+
+func probeVersion(bin, flag string) string {
+	key := bin + "|" + flag
+	now := time.Now()
+	probeCacheMu.Lock()
+	c, ok := probeCache[key]
+	if ok && now.Before(c.until) {
+		probeCacheMu.Unlock()
+		return c.val
+	}
+	if ok {
+		// Return stale cached value immediately and refresh asynchronously to keep UI responsive.
+		val := c.val
+		if !c.refreshing {
+			c.refreshing = true
+			probeCache[key] = c
+			go func() {
+				fresh := execProbeVersion(bin, flag)
+				probeCacheMu.Lock()
+				probeCache[key] = struct {
+					val        string
+					until      time.Time
+					refreshing bool
+				}{val: fresh, until: time.Now().Add(15 * time.Minute), refreshing: false}
+				probeCacheMu.Unlock()
+			}()
+		}
+		probeCacheMu.Unlock()
+		return val
+	}
+	probeCacheMu.Unlock()
+
+	val := execProbeVersion(bin, flag)
 	probeCacheMu.Lock()
 	probeCache[key] = struct {
-		val   string
-		until time.Time
-	}{val: val, until: time.Now().Add(5 * time.Minute)}
+		val        string
+		until      time.Time
+		refreshing bool
+	}{val: val, until: time.Now().Add(15 * time.Minute), refreshing: false}
 	probeCacheMu.Unlock()
 	return val
 }

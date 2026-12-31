@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -159,9 +160,7 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 	dl.SetVideoEncoder(e.store.Get().VideoEncoder)
 	imgSvc := images.NewService(e.cfg.TempDir, e.cfg.FFmpegBin, e.validator, e.cfg.FileTTL)
 
-	srv := api.NewServer(e.cfg, det, dl, imgSvc, e.validator)
-	srv.SetSettingsStore(e.store)
-	srv.SetQueueService(e.queue)
+	srv := api.NewServerWithDeps(e.cfg, det, dl, imgSvc, e.validator, e.store, e.queue)
 	srv.SetOnSettingsChanged(func(next Settings) {
 		e.queue.ApplySettings(next)
 		dl.SetVideoEncoder(next.VideoEncoder)
@@ -203,6 +202,9 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 				det.CleanupExpired()
 				dl.CleanupExpired()
 				imgSvc.CleanupExpired()
+				if e.queue.ActiveCount() == 0 {
+					debug.FreeOSMemory()
+				}
 			}
 		}
 	}()

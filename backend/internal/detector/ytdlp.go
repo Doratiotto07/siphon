@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"sort"
 	"strings"
@@ -66,20 +67,32 @@ func (s *Service) inspectWithYTDLP(ctx context.Context, targetURL, referer, user
 
 	cmd := exec.CommandContext(ctx, s.ytdlpBin, args...)
 	procutil.HideWindow(cmd)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
-	if err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("yt-dlp failed: %w", err)
+	}
+
+	var payload ytdlpPayload
+	decErr := json.NewDecoder(stdoutPipe).Decode(&payload)
+	_, _ = io.Copy(io.Discard, stdoutPipe)
+
+	if err := cmd.Wait(); err != nil {
 		errText := strings.TrimSpace(stderr.String())
 		if errText == "" {
 			errText = err.Error()
 		}
 		return nil, fmt.Errorf("yt-dlp failed: %s", errText)
 	}
-
-	return ParseYTDLPJSON(stdout.Bytes(), targetURL, referer, userAgent)
+	if decErr != nil {
+		return nil, fmt.Errorf("failed to parse yt-dlp JSON: %w", decErr)
+	}
+	return buildItemsFromPayload(payload, targetURL, referer, userAgent), nil
 }
 
 func ParseYTDLPJSON(raw []byte, fallbackURL, referer, userAgent string) ([]VideoItem, error) {
@@ -87,12 +100,15 @@ func ParseYTDLPJSON(raw []byte, fallbackURL, referer, userAgent string) ([]Video
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("failed to parse yt-dlp JSON: %w", err)
 	}
+	return buildItemsFromPayload(payload, fallbackURL, referer, userAgent), nil
+}
 
+func buildItemsFromPayload(payload ytdlpPayload, fallbackURL, referer, userAgent string) []VideoItem {
 	if payload.Type == "playlist" && len(payload.Entries) > 0 {
-		return parsePlaylistPayload(payload, fallbackURL, referer, userAgent), nil
+		return parsePlaylistPayload(payload, fallbackURL, referer, userAgent)
 	}
 
-	return []VideoItem{parseSinglePayload(payload, fallbackURL, referer, userAgent)}, nil
+	return []VideoItem{parseSinglePayload(payload, fallbackURL, referer, userAgent)}
 }
 
 func parsePlaylistPayload(payload ytdlpPayload, fallbackURL, referer, userAgent string) []VideoItem {

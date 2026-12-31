@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -36,10 +37,27 @@ type Server struct {
 }
 
 func NewServer(cfg config.Config, det *detector.Service, dl *downloader.Manager, img *images.Service, validator *security.URLValidator) *Server {
+	return NewServerWithDeps(cfg, det, dl, img, validator, nil, nil)
+}
+
+func NewServerWithDeps(
+	cfg config.Config,
+	det *detector.Service,
+	dl *downloader.Manager,
+	img *images.Service,
+	validator *security.URLValidator,
+	st *settings.Store,
+	q *queue.Service,
+) *Server {
 	if validator == nil {
 		validator = security.NewURLValidator()
 	}
-	st := settings.NewStore(settings.DefaultPath())
+	if st == nil {
+		st = settings.NewStore(settings.DefaultPath())
+	}
+	if q == nil {
+		q = queue.NewService(queue.DefaultStorePath(), cfg.YTDLPBin, cfg.FFmpegBin, validator, st)
+	}
 	s := &Server{
 		cfg:        cfg,
 		detector:   det,
@@ -47,13 +65,26 @@ func NewServer(cfg config.Config, det *detector.Service, dl *downloader.Manager,
 		images:     img,
 		validator:  validator,
 		settings:   st,
-		queue:      queue.NewService(queue.DefaultStorePath(), cfg.YTDLPBin, cfg.FFmpegBin, validator, st),
+		queue:      q,
 		localToken: cfg.LocalToken,
 		httpClient: validator.NewSafeHTTPClient(8 * time.Second),
 		mux:        http.NewServeMux(),
 	}
 	s.routes()
 	return s
+}
+
+var ioBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
+func copyPooled(dst io.Writer, src io.Reader) (int64, error) {
+	bp := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
 }
 
 func (s *Server) Handler() http.Handler {
