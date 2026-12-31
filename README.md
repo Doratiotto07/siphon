@@ -18,16 +18,16 @@ Aplicativo desktop para **Windows 64 bits (Intel e AMD)** em **Go (Wails v2)** c
 
 Baixe na barra lateral direita (**Releases**) do repositório em `https://github.com/Doratiotto07/siphon/releases`:
 
-- **Instalador (`.exe`):** `Siphon-Setup-v1.3.1-windows-x64.exe` (Windows 64 bits — **Intel e AMD**) — permite escolher o **disco e a pasta de instalação**, criar atalhos, ativar **Iniciar com o Windows** e atualizar preservando suas configurações.
-- **Portátil (`.zip`):** `Siphon-v1.3.1-windows-x64-portable.zip` (Windows 64 bits — **Intel e AMD**) — extraia e execute `Siphon.exe`.
-- **Extensão (`.zip`):** `Siphon-Extension-v1.3.1.zip` — também pode ser baixada e extraída direto de dentro do aplicativo desktop.
+- **Instalador (`.exe`):** `Siphon-Setup-v1.3.2-windows-x64.exe` (Windows 64 bits — **Intel e AMD**) — permite escolher o **disco e a pasta de instalação**, criar atalhos, ativar **Iniciar com o Windows** e atualizar preservando suas configurações.
+- **Portátil (`.zip`):** `Siphon-v1.3.2-windows-x64-portable.zip` (Windows 64 bits — **Intel e AMD**) — extraia e execute `Siphon.exe`.
+- **Extensão (`.zip`):** `Siphon-Extension-v1.3.2.zip` — também pode ser baixada e extraída direto de dentro do aplicativo desktop.
 
 > **Importante:** o aplicativo desktop executa o motor local em Go (`127.0.0.1:8787`) silenciosamente em segundo plano na bandeja do Windows e sincroniza idioma (`PT-BR` / `EN`) e configurações com o navegador. **Sem a extensão carregada no navegador, o Siphon não consegue capturar mídias das páginas.**
 
 Para compilar o instalador e os pacotes localmente no Windows:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1" -Version "1.3.1"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1" -Version "1.3.2"
 ```
 
 ## Recursos

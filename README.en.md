@@ -18,16 +18,16 @@ A **Windows 64-bit (Intel & AMD) desktop app** built in **Go (Wails v2)** featur
 
 Download from the right-hand **Releases** sidebar at `https://github.com/Doratiotto07/siphon/releases`:
 
-- **Installer (`.exe`):** `Siphon-Setup-v1.3.1-windows-x64.exe` (Windows 64-bit — **Intel & AMD**) — lets you choose the **install drive and folder**, create shortcuts, toggle **Start with Windows**, and upgrade cleanly while preserving your settings.
-- **Portable (`.zip`):** `Siphon-v1.3.1-windows-x64-portable.zip` (Windows 64-bit — **Intel & AMD**) — extract and run `Siphon.exe`.
-- **Extension (`.zip`):** `Siphon-Extension-v1.3.1.zip` — also exportable directly from inside the desktop app.
+- **Installer (`.exe`):** `Siphon-Setup-v1.3.2-windows-x64.exe` (Windows 64-bit — **Intel & AMD**) — lets you choose the **install drive and folder**, create shortcuts, toggle **Start with Windows**, and upgrade cleanly while preserving your settings.
+- **Portable (`.zip`):** `Siphon-v1.3.2-windows-x64-portable.zip` (Windows 64-bit — **Intel & AMD**) — extract and run `Siphon.exe`.
+- **Extension (`.zip`):** `Siphon-Extension-v1.3.2.zip` — also exportable directly from inside the desktop app.
 
 > **Important:** the desktop app runs the local Go engine (`127.0.0.1:8787`) silently in the Windows system tray and syncs language (`PT-BR` / `EN`) and settings with your browser. **Without loading the extension in your browser, Siphon cannot capture media from websites.**
 
 To build the installer and release bundles locally on Windows:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1" -Version "1.3.1"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build-release.ps1" -Version "1.3.2"
 ```
 
 ## Features

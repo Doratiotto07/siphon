@@ -148,6 +148,8 @@
           const cl = parseInt((res.headers && res.headers.get("content-length")) || "0", 10);
           const lowMime = mime.toLowerCase();
           const couldBeManifest =
+            res.type !== "opaque" &&
+            !res.bodyUsed &&
             !isNonMediaMime(lowMime) &&
             (cl === 0 || cl <= 1024 * 1024);
           if (couldBeManifest && typeof res.clone === "function") {
@@ -161,6 +163,29 @@
     };
   }
 
+  function readSafeXHRHeaders(xhr) {
+    let mime = "";
+    let range = "";
+    try {
+      const raw = typeof xhr.getAllResponseHeaders === "function" ? xhr.getAllResponseHeaders() : "";
+      if (!raw) return { mime, range };
+      const lines = raw.split(/\r?\n/);
+      for (const line of lines) {
+        const sep = line.indexOf(":");
+        if (sep <= 0) continue;
+        const name = line.slice(0, sep).trim().toLowerCase();
+        if (name === "content-type") {
+          mime = line.slice(sep + 1).trim();
+        } else if (name === "content-range") {
+          range = line.slice(sep + 1).trim();
+        }
+      }
+    } catch {
+      // Ignore inaccessible CORS headers.
+    }
+    return { mime, range };
+  }
+
   // Layer 1B: Passive XMLHttpRequest observer (covers text AND arraybuffer used by hls.js / Vidstack / Shaka).
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
@@ -171,9 +196,9 @@
   XMLHttpRequest.prototype.send = function (...args) {
     this.addEventListener("load", function () {
       try {
+        if (this.readyState !== 4 || this.status < 200 || this.status >= 400) return;
         const url = this.responseURL || this.__siphonUrl || "";
-        const mime = this.getResponseHeader("content-type") || "";
-        const range = this.getResponseHeader("content-range") || "";
+        const { mime, range } = readSafeXHRHeaders(this);
         const hit = classifyByHeadersAndUrl(url, mime, range);
         if (hit) {
           emit(url, hit.sourceType, hit.mimeType);

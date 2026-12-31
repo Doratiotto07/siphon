@@ -52,9 +52,44 @@
     return out;
   }
 
+  function isExtensionContextAlive() {
+    try {
+      return typeof chrome !== "undefined" &&
+        Boolean(chrome.runtime) &&
+        Boolean(chrome.runtime.id) &&
+        typeof chrome.runtime.sendMessage === "function";
+    } catch {
+      return false;
+    }
+  }
+
+  function safePostCandidate(payload) {
+    if (!isExtensionContextAlive()) return false;
+    try {
+      chrome.runtime.sendMessage(payload, () => {
+        try {
+          void (chrome.runtime && chrome.runtime.lastError);
+        } catch {
+          // Ignore invalidated context during callback.
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Drain any early streams buffered by media_hook.js before overlay.js loaded (zero race condition).
   const seenHookUrls = new Set();
+  let drainTimerId = null;
   function drainHookBuffer() {
+    if (!isExtensionContextAlive()) {
+      if (drainTimerId !== null) {
+        clearInterval(drainTimerId);
+        drainTimerId = null;
+      }
+      return;
+    }
     if (document.hidden) return;
     try {
       const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
@@ -66,7 +101,7 @@
         const key = `${d.url}|${d.source_type || ""}`;
         if (seenHookUrls.has(key)) continue;
         seenHookUrls.add(key);
-        chrome.runtime.sendMessage({
+        safePostCandidate({
           type: "ADD_FRAME_CANDIDATE",
           url: String(d.url),
           source_type: String(d.source_type || "direct"),
@@ -80,7 +115,7 @@
     }
   }
   drainHookBuffer();
-  setInterval(drainHookBuffer, 3500);
+  drainTimerId = setInterval(drainHookBuffer, 3500);
 
   // Forward passive media detections from media_hook.js (MAIN world) to the service worker.
   window.addEventListener("message", (event) => {
@@ -88,18 +123,14 @@
     if (window.location.origin && window.location.origin !== "null" && event.origin !== window.location.origin) return;
     const d = event.data;
     if (!d || d.__siphon_media_hook__ !== true || !d.url) return;
-    try {
-      chrome.runtime.sendMessage({
-        type: "ADD_FRAME_CANDIDATE",
-        url: String(d.url),
-        source_type: String(d.source_type || "direct"),
-        mime_type: String(d.mime_type || ""),
-        referer: String(d.referer || window.location.href),
-        title: String(d.title || document.title || "")
-      });
-    } catch {
-      // Ignore if extension reloaded.
-    }
+    safePostCandidate({
+      type: "ADD_FRAME_CANDIDATE",
+      url: String(d.url),
+      source_type: String(d.source_type || "direct"),
+      mime_type: String(d.mime_type || ""),
+      referer: String(d.referer || window.location.href),
+      title: String(d.title || document.title || "")
+    });
   });
 
   // Inside cross-origin/nested iframes, never render a duplicate floating button on top of
@@ -107,24 +138,36 @@
   // tab's candidate pool so the single top-level Siphon button downloads the live stream.
   if (window.top !== window.self) {
     const seenFrameUrls = new Set();
+    let frameScanIntervalId = null;
+    let frameObs = null;
+    function stopFrameWatchers() {
+      if (frameScanIntervalId !== null) {
+        clearInterval(frameScanIntervalId);
+        frameScanIntervalId = null;
+      }
+      if (frameObs) {
+        frameObs.disconnect();
+        frameObs = null;
+      }
+    }
     function reportUrl(raw, isAudio) {
       const u = String(raw || "").trim();
       if (!u || (!u.startsWith("http://") && !u.startsWith("https://"))) return;
       if (seenFrameUrls.has(u)) return;
       seenFrameUrls.add(u);
-      try {
-        chrome.runtime.sendMessage({
-          type: "ADD_FRAME_CANDIDATE",
-          url: u,
-          mime_type: isAudio ? "audio/mpeg" : "",
-          referer: window.location.href,
-          title: document.title || ""
-        });
-      } catch {
-        // Ignore if extension reloaded.
-      }
+      safePostCandidate({
+        type: "ADD_FRAME_CANDIDATE",
+        url: u,
+        mime_type: isAudio ? "audio/mpeg" : "",
+        referer: window.location.href,
+        title: document.title || ""
+      });
     }
     function scanFrameMedia() {
+      if (!isExtensionContextAlive()) {
+        stopFrameWatchers();
+        return;
+      }
       if (document.hidden) return;
       for (const el of querySelectorAllDeep(document, "video, audio")) {
         const isAudio = el.tagName === "AUDIO";
@@ -137,6 +180,10 @@
     }
     let frameScanTimer = null;
     function scheduleFrameMediaScan() {
+      if (!isExtensionContextAlive()) {
+        stopFrameWatchers();
+        return;
+      }
       if (document.hidden || frameScanTimer !== null) return;
       frameScanTimer = setTimeout(() => {
         frameScanTimer = null;
@@ -146,9 +193,9 @@
     scanFrameMedia();
     document.addEventListener("play", scanFrameMedia, true);
     document.addEventListener("loadedmetadata", scanFrameMedia, true);
-    const frameObs = new MutationObserver(scheduleFrameMediaScan);
+    frameObs = new MutationObserver(scheduleFrameMediaScan);
     frameObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
-    setInterval(scanFrameMedia, 4000);
+    frameScanIntervalId = setInterval(scanFrameMedia, 4000);
     return;
   }
 
@@ -619,6 +666,8 @@
     .vg-prog-row {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
       font-size: 10.5px;
       color: #b4becc;
       font-variant-numeric: tabular-nums;
@@ -1183,18 +1232,41 @@
     openEntry = null;
   }
 
+  function contextInvalidatedError() {
+    return isEn()
+      ? "Extension updated — reload this tab (F5) to reconnect."
+      : "Extensao atualizada — recarregue esta aba (F5) para reconectar.";
+  }
+
+  function formatRuntimeError(rawMsg) {
+    const s = String(rawMsg || "");
+    if (!s || /extension context invalidated|reading 'sendMessage'|cannot read properties of undefined/i.test(s)) {
+      return contextInvalidatedError();
+    }
+    return s;
+  }
+
   function sendMessage(msg) {
     return new Promise((resolve) => {
+      if (!isExtensionContextAlive()) {
+        resolve({ ok: false, error: contextInvalidatedError() });
+        return;
+      }
       try {
         chrome.runtime.sendMessage(msg, (response) => {
-          if (chrome.runtime.lastError) {
-            resolve({ ok: false, error: chrome.runtime.lastError.message });
-          } else {
-            resolve(response || { ok: false, error: "Sem resposta da extensao." });
+          try {
+            const lastErr = chrome.runtime && chrome.runtime.lastError;
+            if (lastErr) {
+              resolve({ ok: false, error: formatRuntimeError(lastErr.message) });
+            } else {
+              resolve(response || { ok: false, error: isEn() ? "No response from extension." : "Sem resposta da extensao." });
+            }
+          } catch (cbErr) {
+            resolve({ ok: false, error: formatRuntimeError(cbErr && cbErr.message) });
           }
         });
       } catch (err) {
-        resolve({ ok: false, error: err.message });
+        resolve({ ok: false, error: formatRuntimeError(err && err.message) });
       }
     });
   }
@@ -1703,8 +1775,8 @@
           prefetchedUrls.delete(k);
           void sendMessage({ type: "CLEAR_INSPECT_CACHE", pageUrl: k });
         }
-        stageSpan.textContent = "Erro";
-        statsSpan.textContent = start.error || "Falha ao iniciar";
+        stageSpan.textContent = isEn() ? "Error:" : "Erro:";
+        statsSpan.textContent = start.error || (isEn() ? "Failed to start" : "Falha ao iniciar");
         dlBtn.disabled = false;
         audioBtn.disabled = false;
         dlBtn.textContent = "Tentar novamente";
@@ -1797,8 +1869,8 @@
         return;
       } else if (snap.stage === "error") {
         activePolls.delete(jobId);
-        ui.stageSpan.textContent = "Erro";
-        ui.statsSpan.textContent = snap.error || "Falha no download";
+        ui.stageSpan.textContent = isEn() ? "Error:" : "Erro:";
+        ui.statsSpan.textContent = snap.error || (isEn() ? "Download failed" : "Falha no download");
         ui.dlBtn.disabled = false;
         ui.dlBtn.textContent = "Tentar novamente";
         ui.cancelBtn.hidden = true;
@@ -2251,8 +2323,25 @@
     }
   }, { passive: true, capture: true });
 
+  let syncIntervalId = null;
+  let observer = null;
+  function stopMainWatchers() {
+    if (syncIntervalId !== null) {
+      clearInterval(syncIntervalId);
+      syncIntervalId = null;
+    }
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+  }
+
   let mutationSyncTimer = null;
   function scheduleMutationSync() {
+    if (!isExtensionContextAlive()) {
+      stopMainWatchers();
+      return;
+    }
     if (document.hidden || mutationSyncTimer !== null) return;
     mutationSyncTimer = setTimeout(() => {
       mutationSyncTimer = null;
@@ -2261,6 +2350,10 @@
   }
 
   function scheduleSync() {
+    if (!isExtensionContextAlive()) {
+      stopMainWatchers();
+      return;
+    }
     if (document.hidden || rafPending) return;
     rafPending = true;
     requestAnimationFrame(syncOverlays);
@@ -2286,7 +2379,7 @@
   window.addEventListener("scroll", scheduleSync, { passive: true, capture: true });
   window.addEventListener("resize", scheduleSync, { passive: true });
 
-  const observer = new MutationObserver(scheduleMutationSync);
+  observer = new MutationObserver(scheduleMutationSync);
   observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
 
   if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
@@ -2323,7 +2416,11 @@
     scheduleSync();
   });
 
-  setInterval(() => {
+  syncIntervalId = setInterval(() => {
+    if (!isExtensionContextAlive()) {
+      stopMainWatchers();
+      return;
+    }
     if (!document.hidden) scheduleSync();
   }, 3000);
 })();
