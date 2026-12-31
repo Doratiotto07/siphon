@@ -21,7 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.3.1"
+const appVersion = "1.3.2"
 
 type DriveInfo struct {
 	Root    string  `json:"root"`

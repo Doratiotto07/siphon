@@ -2,23 +2,96 @@ name: "Windows Desktop Release"
 
 on:
   push:
+    branches:
+      - "main"
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.3.1)"
+        description: "Release version without leading v (e.g. 1.3.2)"
         required: true
-        default: "1.3.1"
+        default: "1.3.2"
+
+concurrency:
+  group: "windows-desktop-release"
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  prepare-release:
+    name: "prepare-release"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 5
+    outputs:
+      should_release: "${{ steps.meta.outputs.should_release }}"
+      tag: "${{ steps.meta.outputs.tag }}"
+      version: "${{ steps.meta.outputs.version }}"
+    steps:
+      - name: "Checkout"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
+
+      - name: "Determine release version"
+        id: "meta"
+        shell: "bash"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          EVENT_NAME: "${{ github.event_name }}"
+          REF_NAME: "${{ github.ref_name }}"
+          REF_TYPE: "${{ github.ref_type }}"
+          INPUT_VERSION: "${{ github.event.inputs.version }}"
+        run: |
+          set -euo pipefail
+          should="false"
+          ver=""
+          tag=""
+
+          if [ "${EVENT_NAME}" = "push" ] && [ "${REF_TYPE}" = "tag" ]; then
+            tag="${REF_NAME}"
+            ver="${tag#v}"
+            should="true"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            ver="$(printf '%s' "${INPUT_VERSION}" | tr -d '[:space:]')"
+            ver="${ver#v}"
+            tag="v${ver}"
+            should="true"
+          else
+            ver="$(tr -d '\r' < "desktop/app.go" | sed -n 's/^const appVersion = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' | head -n 1)"
+            if [ -z "${ver}" ]; then
+              echo "Could not parse appVersion from desktop/app.go" >&2
+              exit 1
+            fi
+            tag="v${ver}"
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              echo "Release ${tag} already exists; skipping automatic Windows release build."
+              should="false"
+            else
+              echo "Release ${tag} does not exist yet; triggering automatic Windows release build from main."
+              should="true"
+            fi
+          fi
+
+          if ! printf '%s' "${ver}" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'; then
+            echo "Invalid semver version: ${ver}" >&2
+            exit 1
+          fi
+
+          {
+            echo "should_release=${should}"
+            echo "tag=${tag}"
+            echo "version=${ver}"
+          } >> "${GITHUB_OUTPUT}"
+
   build-windows-release:
     name: "build-windows-release"
+    needs: "prepare-release"
+    if: "${{ needs.prepare-release.outputs.should_release == 'true' }}"
     runs-on: "windows-latest"
     timeout-minutes: 25
+    permissions:
+      contents: write
     steps:
       - name: "Checkout"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7
@@ -35,28 +108,10 @@ jobs:
           go install "github.com/wailsapp/wails/v2/cmd/wails@v2.17.7"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: "Determine release version"
-        id: "meta"
-        shell: "pwsh"
-        env:
-          EVENT_NAME: "${{ github.event_name }}"
-          REF_NAME: "${{ github.ref_name }}"
-          INPUT_VERSION: "${{ github.event.inputs.version }}"
-        run: |
-          if ($env:EVENT_NAME -eq "push" -and $env:REF_NAME.StartsWith("v")) {
-            $tag = $env:REF_NAME
-            $ver = $tag.Substring(1)
-          } else {
-            $ver = $env:INPUT_VERSION.Trim().TrimStart("v")
-            $tag = "v$ver"
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
       - name: "Build Desktop App, Installer, Portable ZIP and Extension ZIP"
         shell: "pwsh"
         env:
-          RELEASE_VERSION: "${{ steps.meta.outputs.version }}"
+          RELEASE_VERSION: "${{ needs.prepare-release.outputs.version }}"
         run: |
           & "./scripts/build-release.ps1" -Version "$env:RELEASE_VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -65,8 +120,9 @@ jobs:
         shell: "pwsh"
         env:
           GH_TOKEN: "${{ github.token }}"
-          TAG_NAME: "${{ steps.meta.outputs.tag }}"
-          RELEASE_VERSION: "${{ steps.meta.outputs.version }}"
+          TAG_NAME: "${{ needs.prepare-release.outputs.tag }}"
+          RELEASE_VERSION: "${{ needs.prepare-release.outputs.version }}"
+          TARGET_SHA: "${{ github.sha }}"
         run: |
           $assets = Get-ChildItem -Path "release-dist" -File | ForEach-Object { $_.FullName }
           if (-not $assets -or $assets.Count -eq 0) {
@@ -83,11 +139,11 @@ jobs:
             "- **Checksums**: ``SHA256SUMS.txt``",
             "",
             "### Novidades / What's New",
-            "- **Reducao drastica de RAM e CPU (-88% RAM na bandeja, ~21 MB vs ~172 MB; ~94% menos CPU com a janela aberta)** com `WebviewGpuIsDisabled`, flags enxutas do WebView2, `EmptyWorkingSet` na bandeja e tuning do GC em Go (`GOGC=25`, `GOMEMLIMIT`)",
-            "- **Animacao do orbe pixel art laranja 100% mantida e otimizada** via `ImageData` pre-cacheado (1 draw call por frame em vez de ~2.300 `fillRect`), pausando automaticamente quando minimizado/na bandeja",
-            "- **UI sem travamentos nem picos de memoria:** reconciliacao incremental dos cards de download, rosacea SVG de 16 petalas memoizada e eliminacao do polling destrutivo de 5 segundos",
-            "- **Motor Go e extensao MV3 mais leves:** download de imagens ate 35 MiB em streaming direto para o disco, acelerador 16x lock-free com `sync.Pool`, broadcast coalesced na fila, streaming JSON do `yt-dlp` e observadores otimizados no navegador",
-            "- **Massive RAM & CPU optimization (-88% tray RAM, ~94% lower open-window CPU)** keeping the animated 16-bit orange orb via pre-cached `ImageData`, streaming image downloads, lock-free 16x accelerator and lighter MV3 browser observers",
+            "- **Correcao de erros na extensao (Instagram e abas abertas):** eliminado o erro nativo ``Refused to get unsafe header content-range`` em ``media_hook.js`` usando leitura segura via ``getAllResponseHeaders()``",
+            "- **Reconexao limpa apos atualizar a extensao:** corrigido ``Cannot read properties of undefined (reading 'sendMessage')`` em ``overlay.js``, encerrando timers orfaos automaticamente e exibindo aviso claro para recarregar a aba (``F5``)",
+            "- **Release automatica ao atualizar a main:** merges na ``main`` com nova versao em ``desktop/app.go`` agora publicam a GitHub Release automaticamente e disparam a notificacao de atualizacao no aplicativo desktop",
+            "- **Inclui todas as otimizacoes de RAM e CPU da v1.3.1:** ate 88% menos RAM na bandeja (~21 MB), ~94% menos CPU com a janela aberta mantendo a animacao do orbe pixel art laranja, streaming de imagens e acelerador 16x lock-free",
+            "- **Extension stability & auto-release:** fixed CORS header console errors in ``media_hook.js``, graceful extension-reload handling in ``overlay.js``, and automatic GitHub Releases on version bump in ``main``",
             "",
             "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
           ) -join "`n"
@@ -96,6 +152,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             & gh release upload "$env:TAG_NAME" $assets --clobber
           } else {
-            & gh release create "$env:TAG_NAME" $assets --title "Siphon $env:TAG_NAME" --notes "$notes" --latest
+            & gh release create "$env:TAG_NAME" $assets --target "$env:TARGET_SHA" --title "Siphon $env:TAG_NAME" --notes "$notes" --latest
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
