@@ -80,8 +80,56 @@
   }
 
   // Drain any early streams buffered by media_hook.js before overlay.js loaded (zero race condition).
+  const MAX_HOOK_BUFFER_BYTES = 65536;
+  const MAX_HOOK_ITEMS = 50;
+  const MAX_SEEN_HOOK_URLS = 200;
+  const MAX_HOOK_URL_LEN = 2048;
+  const MAX_HOOK_TITLE_LEN = 256;
+  const MAX_HOOK_MIME_LEN = 128;
+  const HOOK_MSG_LIMIT = 20;
+  const HOOK_MSG_WINDOW_MS = 5000;
   const seenHookUrls = new Set();
+  let hookMsgWindowStart = 0;
+  let hookMsgCount = 0;
   let drainTimerId = null;
+
+  function isValidHookHttpUrl(raw) {
+    if (!raw || typeof raw !== "string" || raw.length > MAX_HOOK_URL_LEN) return false;
+    try {
+      const u = new URL(raw);
+      return u.protocol === "http:" || u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  function rememberHookKey(key) {
+    if (seenHookUrls.has(key)) return false;
+    if (seenHookUrls.size >= MAX_SEEN_HOOK_URLS) {
+      const oldest = seenHookUrls.values().next().value;
+      if (oldest !== undefined) seenHookUrls.delete(oldest);
+    }
+    seenHookUrls.add(key);
+    return true;
+  }
+
+  function forwardHookItem(d) {
+    if (!d || typeof d !== "object") return;
+    const rawUrl = String(d.url || "").trim();
+    if (!isValidHookHttpUrl(rawUrl)) return;
+    const sourceType = d.source_type === "hls" || d.source_type === "dash" ? d.source_type : "direct";
+    const key = `${rawUrl}|${sourceType}`;
+    if (!rememberHookKey(key)) return;
+    safePostCandidate({
+      type: "ADD_FRAME_CANDIDATE",
+      url: rawUrl,
+      source_type: sourceType,
+      mime_type: String(d.mime_type || "").trim().slice(0, MAX_HOOK_MIME_LEN),
+      referer: window.location.href.slice(0, MAX_HOOK_URL_LEN),
+      title: String(d.title || document.title || "").trim().slice(0, MAX_HOOK_TITLE_LEN)
+    });
+  }
+
   function drainHookBuffer() {
     if (!isExtensionContextAlive()) {
       if (drainTimerId !== null) {
@@ -93,22 +141,12 @@
     if (document.hidden) return;
     try {
       const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
-      if (!rawBuf) return;
+      if (!rawBuf || rawBuf.length > MAX_HOOK_BUFFER_BYTES) return;
       const parsed = JSON.parse(rawBuf);
       if (!Array.isArray(parsed)) return;
-      for (const d of parsed) {
-        if (!d || !d.url) continue;
-        const key = `${d.url}|${d.source_type || ""}`;
-        if (seenHookUrls.has(key)) continue;
-        seenHookUrls.add(key);
-        safePostCandidate({
-          type: "ADD_FRAME_CANDIDATE",
-          url: String(d.url),
-          source_type: String(d.source_type || "direct"),
-          mime_type: String(d.mime_type || ""),
-          referer: String(d.referer || window.location.href),
-          title: String(d.title || document.title || "")
-        });
+      const limit = Math.min(parsed.length, MAX_HOOK_ITEMS);
+      for (let i = 0; i < limit; i++) {
+        forwardHookItem(parsed[i]);
       }
     } catch {
       // Ignore if dataset unavailable or extension reloaded.
@@ -123,14 +161,14 @@
     if (window.location.origin && window.location.origin !== "null" && event.origin !== window.location.origin) return;
     const d = event.data;
     if (!d || d.__siphon_media_hook__ !== true || !d.url) return;
-    safePostCandidate({
-      type: "ADD_FRAME_CANDIDATE",
-      url: String(d.url),
-      source_type: String(d.source_type || "direct"),
-      mime_type: String(d.mime_type || ""),
-      referer: String(d.referer || window.location.href),
-      title: String(d.title || document.title || "")
-    });
+    const now = Date.now();
+    if (now - hookMsgWindowStart > HOOK_MSG_WINDOW_MS) {
+      hookMsgWindowStart = now;
+      hookMsgCount = 0;
+    }
+    if (hookMsgCount >= HOOK_MSG_LIMIT) return;
+    hookMsgCount++;
+    forwardHookItem(d);
   });
 
   // Inside cross-origin/nested iframes, never render a duplicate floating button on top of
@@ -152,15 +190,19 @@
     }
     function reportUrl(raw, isAudio) {
       const u = String(raw || "").trim();
-      if (!u || (!u.startsWith("http://") && !u.startsWith("https://"))) return;
+      if (!isValidHookHttpUrl(u)) return;
       if (seenFrameUrls.has(u)) return;
+      if (seenFrameUrls.size >= 100) {
+        const oldest = seenFrameUrls.values().next().value;
+        if (oldest !== undefined) seenFrameUrls.delete(oldest);
+      }
       seenFrameUrls.add(u);
       safePostCandidate({
         type: "ADD_FRAME_CANDIDATE",
         url: u,
         mime_type: isAudio ? "audio/mpeg" : "",
-        referer: window.location.href,
-        title: document.title || ""
+        referer: window.location.href.slice(0, MAX_HOOK_URL_LEN),
+        title: String(document.title || "").slice(0, MAX_HOOK_TITLE_LEN)
       });
     }
     function scanFrameMedia() {
@@ -1123,7 +1165,8 @@
       muteBtn.className = "vg-mute-btn";
       muteBtn.title = isEn() ? `Disable buttons on ${host}` : `Desativar botoes em ${host}`;
       muteBtn.textContent = isEn() ? "Hide on this site" : "Ocultar neste site";
-      muteBtn.addEventListener("click", async () => {
+      muteBtn.addEventListener("click", async (e) => {
+        if (!e.isTrusted) return;
         await sendMessage({ type: "DISABLE_SITE", host, disabled: true });
         settings = {
           ...settings,
@@ -1157,8 +1200,12 @@
     panel.addEventListener("click", (e) => e.stopPropagation());
     panel.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    closeBtn.addEventListener("click", () => closePanel());
-    refreshBtn.addEventListener("click", () => {
+    closeBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      closePanel();
+    });
+    refreshBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
       if (entry.kind === "image") {
         void loadImageForEntry(entry, content, true);
       } else {
@@ -1175,7 +1222,7 @@
         const dHost = document.createElement("div");
         dHost.setAttribute("data-videograb-overlay", "true");
         dHost.setAttribute("data-videograb-dropdown", "true");
-        const dShadow = dHost.attachShadow({ mode: "open" });
+        const dShadow = dHost.attachShadow({ mode: "closed" });
         const dStyle = document.createElement("style");
         dStyle.textContent = OVERLAY_CSS;
         dShadow.appendChild(dStyle);
@@ -1378,7 +1425,9 @@
     dlBtn.className = "vg-btn vg-btn-primary";
     dlBtn.textContent = "Baixar imagem";
 
-    dlBtn.addEventListener("click", async () => {
+    dlBtn.addEventListener("click", async (e) => {
+      if (!e.isTrusted) return;
+      const chosenFormat = select.value === "png" || select.value === "jpg" ? select.value : "original";
       dlBtn.disabled = true;
       dlBtn.textContent = isEn() ? "Sending..." : "Preparando...";
       statusLine.hidden = true;
@@ -1409,7 +1458,7 @@
           url: primaryUrl,
           fallback_url: upgradedUrl ? fallbackUrl : "",
           title,
-          format: select.value || "original",
+          format: chosenFormat,
           referer: window.location.href,
           user_agent: navigator.userAgent
         }
@@ -1808,11 +1857,17 @@
       });
     }
 
-    dlBtn.addEventListener("click", () => void startOverlayDownload(null));
-    audioBtn.addEventListener("click", () => void startOverlayDownload("audio-mp3"));
+    dlBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      void startOverlayDownload(null);
+    });
+    audioBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      void startOverlayDownload("audio-mp3");
+    });
 
-    cancelBtn.addEventListener("click", async () => {
-      if (!jobId) return;
+    cancelBtn.addEventListener("click", async (e) => {
+      if (!e.isTrusted || !jobId) return;
       cancelBtn.disabled = true;
       await sendMessage({ type: "API_CANCEL_DOWNLOAD", jobId });
       cancelBtn.disabled = false;
@@ -1911,7 +1966,7 @@
 
     const host = document.createElement("div");
     host.setAttribute("data-videograb-overlay", "true");
-    const shadow = host.attachShadow({ mode: "open" });
+    const shadow = host.attachShadow({ mode: "closed" });
 
     const style = document.createElement("style");
     style.textContent = OVERLAY_CSS;
@@ -1950,6 +2005,7 @@
       e.stopPropagation();
     });
     btn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       if (openEntry === entry) {
@@ -2024,7 +2080,7 @@
       host.style.marginLeft = "8px";
       host.style.verticalAlign = "middle";
 
-      const shadow = host.attachShadow({ mode: "open" });
+      const shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = OVERLAY_CSS;
 
@@ -2055,6 +2111,7 @@
 
       btn.addEventListener("pointerdown", (e) => e.stopPropagation());
       btn.addEventListener("click", (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         e.stopPropagation();
         if (openEntry === ytEntry) {
@@ -2296,6 +2353,7 @@
 
   let lastPointerHitTestAt = 0;
   document.addEventListener("pointermove", (e) => {
+    if (!e.isTrusted) return;
     if (document.hidden || !isOverlayAllowed() || !settings.overlayImages) {
       if (hoveredImage) {
         hoveredImage = null;

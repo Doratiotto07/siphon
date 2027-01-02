@@ -32,11 +32,13 @@ jobs:
 
       - name: "Validar sintaxe dos workflows (actionlint)"
         run: |
-          curl -sSL "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz" -o "/tmp/actionlint.tar.gz"
+          set -euo pipefail
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz" -o "/tmp/actionlint.tar.gz"
+          printf '%s  %s\n' "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757" "/tmp/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "/tmp/actionlint.tar.gz" -C "/tmp" "actionlint"
           "/tmp/actionlint"
 
-      - name: "Bloquear exclusao de arquivos criticos ou exclusao em massa"
+      - name: "Bloquear exclusao ou renomeacao de arquivos criticos ou exclusao em massa"
         if: "github.event_name == 'pull_request'"
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -44,7 +46,8 @@ jobs:
           HAS_OVERRIDE: "${{ contains(github.event.pull_request.labels.*.name, 'allow-mass-delete') }}"
         run: |
           set -euo pipefail
-          DELETED="$(git diff --name-only --diff-filter=D "$BASE_SHA" "$HEAD_SHA" || true)"
+          # --no-renames ensures renamed critical files surface as deleted (D).
+          DELETED="$(git diff --name-only --diff-filter=D --no-renames "$BASE_SHA" "$HEAD_SHA" || true)"
           if [ -z "$DELETED" ]; then
             echo "Nenhum arquivo apagado neste PR."
             exit 0
@@ -58,12 +61,18 @@ jobs:
             "backend/go.mod"
             "backend/cmd/server/main.go"
             "backend/cmd/mcp/main.go"
+            "desktop/go.mod"
+            "installer/go.mod"
             ".github/workflows/security-ci.yml"
+            ".github/workflows/codeql.yml"
+            ".github/workflows/release.yml"
+            ".github/scripts/security-guard.mjs"
+            ".github/scripts/extension-smoke.mjs"
             ".github/CODEOWNERS"
           )
           for f in "${CRITICAL[@]}"; do
             if printf '%s\n' "$DELETED" | grep -Fxq "$f"; then
-              echo "BLOQUEADO: arquivo critico removido ($f)." >&2
+              echo "BLOQUEADO: arquivo critico removido ou renomeado ($f)." >&2
               exit 1
             fi
           done
@@ -84,7 +93,7 @@ jobs:
       - name: "Verificar integridade estrutural em push"
         if: "github.event_name != 'pull_request'"
         run: |
-          for f in "extension/manifest.json" "backend/go.mod" "backend/cmd/server/main.go" "backend/cmd/mcp/main.go" ".github/workflows/security-ci.yml" ".github/CODEOWNERS"; do
+          for f in "extension/manifest.json" "backend/go.mod" "backend/cmd/server/main.go" "backend/cmd/mcp/main.go" "desktop/go.mod" "installer/go.mod" ".github/workflows/security-ci.yml" ".github/workflows/codeql.yml" ".github/workflows/release.yml" ".github/scripts/security-guard.mjs" ".github/scripts/extension-smoke.mjs" ".github/CODEOWNERS"; do
             if [ ! -f "$f" ]; then
               echo "BLOQUEADO: arquivo critico ausente ($f)." >&2
               exit 1
@@ -107,44 +116,62 @@ jobs:
         uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
         with:
           go-version: "stable"
-          cache-dependency-path: "backend/go.mod"
+          cache-dependency-path: |
+            backend/go.mod
+            desktop/go.mod
+            installer/go.mod
 
-      - name: "Verificar formatacao (gofmt)"
-        working-directory: "backend"
+      - name: "Verificar formatacao (gofmt) em backend, desktop e installer"
         run: |
-          UNFORMATTED="$(gofmt -l ".")"
-          if [ -n "$UNFORMATTED" ]; then
-            echo "Arquivos fora do padrao gofmt:" >&2
-            echo "$UNFORMATTED" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          for dir in "backend" "desktop" "installer"; do
+            UNFORMATTED="$(gofmt -l "$dir")"
+            if [ -n "$UNFORMATTED" ]; then
+              echo "Arquivos fora do padrao gofmt em $dir:" >&2
+              echo "$UNFORMATTED" >&2
+              exit 1
+            fi
+          done
 
-      - name: "Rodar go vet"
-        working-directory: "backend"
-        run: 'go vet "./..."'
+      - name: "Preparar placeholders de embed para desktop e installer"
+        run: |
+          mkdir -p "desktop/embed" "installer/payload"
+          touch "desktop/embed/Siphon-Extension.zip" "installer/payload/.placeholder"
+
+      - name: "Rodar go vet em backend, desktop e installer"
+        run: |
+          set -euo pipefail
+          (cd "backend" && go vet "./...")
+          (cd "desktop" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet "./...")
+          (cd "installer" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet "./...")
 
       - name: "Analise estatica avancada (staticcheck)"
-        working-directory: "backend"
         run: |
-          go install "honnef.co/go/tools/cmd/staticcheck@latest"
-          staticcheck "./..."
+          set -euo pipefail
+          go install "honnef.co/go/tools/cmd/staticcheck@v0.8.2"
+          (cd "backend" && staticcheck "./...")
+          (cd "desktop" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 staticcheck "./...")
+          (cd "installer" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 staticcheck "./...")
 
-      - name: "Rodar testes com race detector e cobertura"
+      - name: "Rodar testes do backend com race detector e cobertura"
         working-directory: "backend"
         run: 'go test -v -race -cover "./..."'
 
-      - name: "Compilar backend Go e servidor MCP"
-        working-directory: "backend"
+      - name: "Compilar backend, MCP, desktop (Windows) e installer (Windows)"
         run: |
-          mkdir -p "bin"
-          go build -o "bin/server" "./cmd/server"
-          go build -o "bin/siphon-mcp" "./cmd/mcp"
+          set -euo pipefail
+          mkdir -p "backend/bin"
+          (cd "backend" && go build -o "bin/server" "./cmd/server" && go build -o "bin/siphon-mcp" "./cmd/mcp")
+          (cd "desktop" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o "/tmp/siphon-desktop.exe" "./...")
+          (cd "installer" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o "/tmp/siphon-installer.exe" "./...")
 
       - name: "Escanear vulnerabilidades Go (govulncheck)"
-        working-directory: "backend"
         run: |
-          go install "golang.org/x/vuln/cmd/govulncheck@latest"
-          govulncheck "./..."
+          set -euo pipefail
+          go install "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
+          (cd "backend" && govulncheck "./...")
+          (cd "desktop" && GOOS=windows GOARCH=amd64 govulncheck "./...")
+          (cd "installer" && GOOS=windows GOARCH=amd64 govulncheck "./...")
 
   # Stage 2B: somente roda se Stage 1 passar.
   extension-and-assets:
@@ -165,6 +192,7 @@ jobs:
       - name: "Validar sintaxe JS da extensao"
         run: |
           node --check "extension/background/service_worker.js"
+          node --check "extension/content/media_hook.js"
           node --check "extension/content/scanner.js"
           node --check "extension/content/overlay.js"
           node --check "extension/popup/popup.js"
@@ -265,13 +293,16 @@ jobs:
 
       - name: "Detectar segredos vazados (Gitleaks OSS)"
         run: |
-          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz" -o "/tmp/gitleaks.tar.gz"
+          set -euo pipefail
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz" -o "/tmp/gitleaks.tar.gz"
+          printf '%s  %s\n' "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e" "/tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "/tmp/gitleaks.tar.gz" -C "/tmp" "gitleaks"
           "/tmp/gitleaks" detect --source "." --verbose --redact
 
       - name: "Analise estatica SAST (Semgrep OSS)"
         run: |
-          python3 -m pip install --quiet "semgrep"
+          set -euo pipefail
+          python3 -m pip install --quiet "semgrep==1.190.0"
           semgrep --config "p/golang" --config "p/javascript" --config "p/secrets" --config "p/security-audit" --config "p/owasp-top-ten" --error --exclude ".github/scripts/security-guard.mjs" "."
 
       - name: "Scanner de vulnerabilidades, segredos e misconfigs (Trivy)"
@@ -286,7 +317,9 @@ jobs:
 
       - name: "Auditoria supply-chain (OSV-Scanner)"
         run: |
-          curl -sSL "https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64" -o "/tmp/osv-scanner"
+          set -euo pipefail
+          curl -fsSL "https://github.com/google/osv-scanner/releases/download/v1.9.2/osv-scanner_linux_amd64" -o "/tmp/osv-scanner"
+          printf '%s  %s\n' "d6af4b67fa5de658598bd2d445efb99e90d1734b3146962418719c4350ecb74b" "/tmp/osv-scanner" | sha256sum -c -
           chmod +x "/tmp/osv-scanner"
           "/tmp/osv-scanner" --recursive "."
 

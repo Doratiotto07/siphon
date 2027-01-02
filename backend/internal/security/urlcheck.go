@@ -58,13 +58,17 @@ func (v *URLValidator) Validate(ctx context.Context, raw string) (*url.URL, erro
 		return nil, ErrUserInfo
 	}
 
-	host := strings.TrimSpace(parsed.Hostname())
+	if port := parsed.Port(); port != "" && port != "80" && port != "443" {
+		return nil, ErrInvalidPort
+	}
+
+	host := strings.TrimRight(strings.TrimSpace(parsed.Hostname()), ".")
 	if host == "" {
 		return nil, ErrMissingHost
 	}
 
 	lowerHost := strings.ToLower(host)
-	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") || strings.HasSuffix(lowerHost, ".local") || strings.HasSuffix(lowerHost, ".internal") {
+	if isBlockedHostname(lowerHost) {
 		return nil, ErrBlockedHost
 	}
 
@@ -75,41 +79,101 @@ func (v *URLValidator) Validate(ctx context.Context, raw string) (*url.URL, erro
 		return parsed, nil
 	}
 
-	if v.resolver != nil {
-		lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		addrs, err := v.resolver.LookupNetIP(lookupCtx, "ip", host)
-		if err == nil {
-			for _, addr := range addrs {
-				if isBlockedIP(addr) {
-					return nil, ErrBlockedHost
-				}
-			}
+	if v.resolver == nil {
+		return nil, ErrBlockedHost
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	addrs, err := v.resolver.LookupNetIP(lookupCtx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return nil, ErrBlockedHost
+	}
+	for _, addr := range addrs {
+		if isBlockedIP(addr) {
+			return nil, ErrBlockedHost
 		}
 	}
 
 	return parsed, nil
 }
 
+func isBlockedHostname(lowerHost string) bool {
+	return lowerHost == "" ||
+		lowerHost == "localhost" ||
+		strings.HasSuffix(lowerHost, ".localhost") ||
+		strings.HasSuffix(lowerHost, ".local") ||
+		strings.HasSuffix(lowerHost, ".internal") ||
+		strings.HasSuffix(lowerHost, ".arpa")
+}
+
+var extraBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 1122 "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / shared address space
+	netip.MustParsePrefix("192.0.0.0/24"),    // RFC 6890 IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // RFC 5737 TEST-NET-1
+	netip.MustParsePrefix("192.88.99.0/24"),  // RFC 3068 6to4 relay anycast
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737 TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // RFC 5737 TEST-NET-3
+	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved / broadcast (includes 255.255.255.255)
+	netip.MustParsePrefix("100::/64"),        // RFC 6666 discard-only
+	netip.MustParsePrefix("2001::/32"),       // RFC 4380 Teredo tunneling
+	netip.MustParsePrefix("2001:10::/28"),    // RFC 4843 ORCHID
+	netip.MustParsePrefix("2001:20::/28"),    // RFC 7343 ORCHIDv2
+	netip.MustParsePrefix("2001:db8::/32"),   // RFC 3849 documentation
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // RFC 8215 local-use NAT64
+}
+
+var (
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")
+)
+
 func isBlockedIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
 	unmapped := addr.Unmap()
-	return unmapped.IsLoopback() ||
+	if unmapped.IsLoopback() ||
 		unmapped.IsPrivate() ||
 		unmapped.IsLinkLocalUnicast() ||
 		unmapped.IsLinkLocalMulticast() ||
 		unmapped.IsMulticast() ||
-		unmapped.IsUnspecified()
+		unmapped.IsUnspecified() {
+		return true
+	}
+	for _, pfx := range extraBlockedPrefixes {
+		if pfx.Contains(unmapped) {
+			return true
+		}
+	}
+	if unmapped.Is6() {
+		b := unmapped.As16()
+		if nat64WellKnownPrefix.Contains(unmapped) {
+			embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+			if isBlockedIP(embedded) {
+				return true
+			}
+		}
+		if sixToFourPrefix.Contains(unmapped) {
+			embedded := netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+			if isBlockedIP(embedded) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ResolvePublicIPs validates a hostname and returns only non-internal IP addresses.
 // It fails closed on lookup errors or empty results so callers can pin dial targets.
 func (v *URLValidator) ResolvePublicIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	trimmed := strings.TrimSpace(host)
+	trimmed := strings.TrimRight(strings.TrimSpace(host), ".")
 	if trimmed == "" {
 		return nil, ErrMissingHost
 	}
 	lowerHost := strings.ToLower(trimmed)
-	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") || strings.HasSuffix(lowerHost, ".local") || strings.HasSuffix(lowerHost, ".internal") {
+	if isBlockedHostname(lowerHost) {
 		return nil, ErrBlockedHost
 	}
 	if addr, err := netip.ParseAddr(trimmed); err == nil {

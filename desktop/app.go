@@ -21,7 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.3.3"
+const appVersion = "1.3.4"
 
 type DriveInfo struct {
 	Root    string  `json:"root"`
@@ -67,6 +67,20 @@ type App struct {
 	autostartMu     sync.RWMutex
 	autostartCached bool
 	autostartLoaded bool
+	lastExportMu    sync.RWMutex
+	lastExportDir   string
+}
+
+func (a *App) setLastExportDir(dir string) {
+	a.lastExportMu.Lock()
+	a.lastExportDir = dir
+	a.lastExportMu.Unlock()
+}
+
+func (a *App) getLastExportDir() string {
+	a.lastExportMu.RLock()
+	defer a.lastExportMu.RUnlock()
+	return a.lastExportDir
 }
 
 func (a *App) setInitiallyHidden(hidden bool) {
@@ -153,13 +167,10 @@ func (a *App) startup(ctx context.Context) {
 	)
 
 	if err := a.eng.Start(func(next engine.Settings) {
-		if err := setStartWithWindows(next.StartWithWindows, next.StartMinimized); err != nil {
-			log.Printf("autostart sync warning: %v", err)
-		} else {
-			a.setCachedAutostart(next.StartWithWindows)
-		}
+		// HTTP settings sync only updates extension-owned fields; never let HTTP callers
+		// modify Windows autostart registry keys.
 		if a.tray != nil {
-			a.tray.updateSettings(next.Language, next.StartWithWindows)
+			a.tray.updateSettings(next.Language, a.getCachedAutostart())
 		}
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "settings:updated", next)
@@ -598,13 +609,23 @@ func (a *App) ExportAndExtractExtension(customDir string) (ExportResult, error) 
 	if targetDir == "" {
 		targetDir = defaultExtensionDir()
 	}
+	if isUNCOrDevicePath(targetDir) {
+		return ExportResult{}, errors.New("invalid extension target path")
+	}
 	targetDir = filepath.Clean(targetDir)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+	if !filepath.IsAbs(targetDir) {
+		abs, err := filepath.Abs(targetDir)
+		if err != nil {
+			return ExportResult{}, err
+		}
+		targetDir = abs
+	}
+	if err := ensurePrivateDir(targetDir); err != nil {
 		return ExportResult{}, err
 	}
 
 	zipPath := filepath.Join(filepath.Dir(targetDir), "Siphon-Extension.zip")
-	if err := os.WriteFile(zipPath, a.extZip, 0o644); err != nil {
+	if err := writeFileAtomicPrivate(zipPath, a.extZip); err != nil {
 		return ExportResult{}, err
 	}
 
@@ -612,6 +633,7 @@ func (a *App) ExportAndExtractExtension(customDir string) (ExportResult, error) 
 		return ExportResult{}, err
 	}
 
+	a.setLastExportDir(targetDir)
 	return ExportResult{
 		ZipPath:     zipPath,
 		ExtractPath: targetDir,
@@ -628,23 +650,106 @@ func (a *App) ChooseExtensionFolder() (string, error) {
 	})
 }
 
+func (a *App) allowedFolderRoots() []string {
+	var roots []string
+	if a.eng != nil {
+		if dlDir := strings.TrimSpace(a.eng.GetSettings().DownloadDir); dlDir != "" && !isUNCOrDevicePath(dlDir) {
+			roots = append(roots, dlDir)
+		}
+	}
+	if extDir := defaultExtensionDir(); extDir != "" && !isUNCOrDevicePath(extDir) {
+		roots = append(roots, extDir)
+	}
+	if lastExt := a.getLastExportDir(); lastExt != "" && !isUNCOrDevicePath(lastExt) {
+		roots = append(roots, lastExt)
+	}
+	return roots
+}
+
 func (a *App) OpenFolder(path string) error {
-	clean := filepath.Clean(strings.TrimSpace(path))
-	if clean == "" {
-		clean = a.eng.GetSettings().DownloadDir
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		if a.eng == nil {
+			return errors.New("empty path")
+		}
+		trimmed = strings.TrimSpace(a.eng.GetSettings().DownloadDir)
 	}
-	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+	if trimmed == "" || isUNCOrDevicePath(trimmed) {
+		return errors.New("invalid folder path")
+	}
+	clean := filepath.Clean(trimmed)
+	if !filepath.IsAbs(clean) {
+		return errors.New("folder path must be absolute")
+	}
+
+	info, err := os.Stat(clean)
+	if err != nil {
+		return fmt.Errorf("folder not found: %w", err)
+	}
+	if !info.IsDir() {
 		clean = filepath.Dir(clean)
+		info, err = os.Stat(clean)
+		if err != nil || !info.IsDir() {
+			return errors.New("parent folder not found")
+		}
 	}
-	return openPathInExplorer(clean)
+	if isSymlinkPath(clean) {
+		return errors.New("refusing to open symlink folder")
+	}
+	resolved, err := resolveExistingPath(clean)
+	if err != nil {
+		return err
+	}
+
+	allowed := false
+	for _, root := range a.allowedFolderRoots() {
+		if _, ok := pathWithinRoot(root, resolved); ok {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return errors.New("folder is outside allowed Siphon directories")
+	}
+	return openPathInExplorer(resolved)
 }
 
 func (a *App) OpenFileInOS(path string) error {
-	clean := filepath.Clean(strings.TrimSpace(path))
-	if clean == "" {
-		return errors.New("empty path")
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || isUNCOrDevicePath(trimmed) {
+		return errors.New("invalid file path")
 	}
-	return openFileInOS(clean)
+	clean := filepath.Clean(trimmed)
+	if !filepath.IsAbs(clean) {
+		return errors.New("file path must be absolute")
+	}
+
+	linfo, err := os.Lstat(clean)
+	if err != nil {
+		return fmt.Errorf("file not found: %w", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("refusing to open symlink file")
+	}
+	if !linfo.Mode().IsRegular() {
+		return errors.New("path is not a regular file")
+	}
+
+	resolved, err := resolveExistingPath(clean)
+	if err != nil {
+		return err
+	}
+	if a.eng == nil {
+		return errors.New("download directory unavailable")
+	}
+	dlDir := strings.TrimSpace(a.eng.GetSettings().DownloadDir)
+	if _, ok := pathWithinRoot(dlDir, resolved); !ok {
+		return errors.New("file is outside configured download directory")
+	}
+	if isDangerousExecutableExt(resolved) {
+		return errors.New("refusing to execute potentially unsafe file type; open the folder instead")
+	}
+	return openFileInOS(resolved)
 }
 
 func (a *App) OpenURL(rawURL string) error {
@@ -659,16 +764,30 @@ func (a *App) OpenURL(rawURL string) error {
 	return nil
 }
 
+var (
+	fallbackExtDirOnce sync.Once
+	fallbackExtDirPath string
+)
+
 func defaultExtensionDir() string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
 		return filepath.Join(home, "Downloads", "Siphon-Extension")
 	}
-	return filepath.Join(os.TempDir(), "Siphon-Extension")
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "Siphon", "Extension")
+	}
+	fallbackExtDirOnce.Do(func() {
+		if dir, err := os.MkdirTemp("", "siphon-ext-*"); err == nil {
+			_ = os.Chmod(dir, 0o700)
+			fallbackExtDirPath = dir
+		}
+	})
+	return fallbackExtDirPath
 }
 
 func unzipSecure(data []byte, destDir string) error {
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := ensurePrivateDir(destDir); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(destDir)
@@ -682,7 +801,11 @@ func unzipSecure(data []byte, destDir string) error {
 		return err
 	}
 
+	const maxEntryBytes = 25 << 20
 	for _, f := range zr.File {
+		if (f.Mode() & os.ModeSymlink) != 0 {
+			return fmt.Errorf("symlink archive entry not allowed: %s", f.Name)
+		}
 		if strings.Contains(f.Name, "..") {
 			return fmt.Errorf("invalid archive entry: %s", f.Name)
 		}
@@ -691,13 +814,13 @@ func unzipSecure(data []byte, destDir string) error {
 			return fmt.Errorf("invalid archive entry: %s", f.Name)
 		}
 		if f.FileInfo().IsDir() {
-			if err := root.MkdirAll(rel, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return err
 			}
 			continue
 		}
 		if dir := filepath.Dir(rel); dir != "." && dir != "" {
-			if err := root.MkdirAll(dir, 0o755); err != nil {
+			if err := root.MkdirAll(dir, 0o700); err != nil {
 				return err
 			}
 		}
@@ -705,16 +828,21 @@ func unzipSecure(data []byte, destDir string) error {
 		if err != nil {
 			return err
 		}
-		dst, err := root.Create(rel)
+		dst, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.CopyN(dst, rc, 25<<20)
+		written, copyErr := io.CopyN(dst, rc, maxEntryBytes+1)
 		_ = rc.Close()
 		closeErr := dst.Close()
 		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+			_ = root.Remove(rel)
 			return copyErr
+		}
+		if written > maxEntryBytes {
+			_ = root.Remove(rel)
+			return fmt.Errorf("archive entry exceeds size limit: %s", f.Name)
 		}
 		if closeErr != nil {
 			return closeErr

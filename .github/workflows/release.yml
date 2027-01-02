@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.3.3)"
+        description: "Release version without leading v (e.g. 1.3.4)"
         required: true
-        default: "1.3.3"
+        default: "1.3.4"
 
 concurrency:
   group: "windows-desktop-release"
@@ -39,6 +39,7 @@ jobs:
         env:
           GH_TOKEN: "${{ github.token }}"
           EVENT_NAME: "${{ github.event_name }}"
+          GITHUB_REF_FULL: "${{ github.ref }}"
           REF_NAME: "${{ github.ref_name }}"
           REF_TYPE: "${{ github.ref_type }}"
           INPUT_VERSION: "${{ github.event.inputs.version }}"
@@ -48,6 +49,12 @@ jobs:
           ver=""
           tag=""
 
+          # Only allow release publishing from protected main branch or v* tags.
+          if [ "${GITHUB_REF_FULL}" != "refs/heads/main" ] && [[ "${GITHUB_REF_FULL}" != refs/tags/v* ]]; then
+            echo "BLOQUEADO: releases so podem ser publicadas a partir de refs/heads/main ou refs/tags/v* (ref atual: ${GITHUB_REF_FULL})." >&2
+            exit 1
+          fi
+
           if [ "${EVENT_NAME}" = "push" ] && [ "${REF_TYPE}" = "tag" ]; then
             tag="${REF_NAME}"
             ver="${tag#v}"
@@ -56,6 +63,10 @@ jobs:
             ver="$(printf '%s' "${INPUT_VERSION}" | tr -d '[:space:]')"
             ver="${ver#v}"
             tag="v${ver}"
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              echo "BLOQUEADO: release ${tag} ja existe; sobrescrita de release publicada e proibida." >&2
+              exit 1
+            fi
             should="true"
           else
             ver="$(tr -d '\r' < "desktop/app.go" | sed -n 's/^const appVersion = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' | head -n 1)"
@@ -87,7 +98,7 @@ jobs:
   build-windows-release:
     name: "build-windows-release"
     needs: "prepare-release"
-    if: "${{ needs.prepare-release.outputs.should_release == 'true' }}"
+    if: "${{ needs.prepare-release.outputs.should_release == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}"
     runs-on: "windows-latest"
     timeout-minutes: 25
     permissions:
@@ -100,7 +111,10 @@ jobs:
         uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
         with:
           go-version: "stable"
-          cache-dependency-path: "backend/go.mod"
+          cache-dependency-path: |
+            backend/go.mod
+            desktop/go.mod
+            installer/go.mod
 
       - name: "Install Wails CLI v2"
         shell: "pwsh"
@@ -115,6 +129,24 @@ jobs:
         run: |
           & "./scripts/build-release.ps1" -Version "$env:RELEASE_VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Run Windows desktop and installer tests"
+        shell: "pwsh"
+        run: |
+          Push-Location "desktop"
+          try {
+            & go test -v "./..."
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          Push-Location "installer"
+          try {
+            & go test -v "./..."
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
 
       - name: "Publish GitHub Release assets"
         shell: "pwsh"
@@ -139,18 +171,22 @@ jobs:
             "- **Checksums**: ``SHA256SUMS.txt``",
             "",
             "### Novidades / What's New",
-            "- **Instalacao automatica do motor YouTube / 4K / Audio (sem terminal, 0 MB RAM em repouso):** o Siphon Desktop agora instala automaticamente ``yt-dlp.exe``, ``ffmpeg.exe``, ``ffprobe.exe`` e ``node.exe`` oficiais (somente o que faltar no PC, com verificacao **SHA-256**) em ``%LOCALAPPDATA%\\Siphon\\bin``, adiciona no ``PATH`` do usuario no Windows e ativa ``--js-runtimes node`` no YouTube",
-            "- **Correcao definitiva do bug do YouTube baixando ``videoplayback`` de 31 bytes:** bloqueado o fallback para pacotes UMP/SABR (``ump=1``, ``sabr=1``, ``application/vnd.yt-ump``), preservando os downloads de sites de anime/Blogger",
-            "- **Visao Geral com status de ``YT-DLP``, ``FFMPEG / FFPROBE`` e ``NODE.JS`` + botao 1 clique:** clique em **Instalar / Atualizar motor** quando quiser e conte tambem com deteccao de links na pagina inicial do YouTube",
-            "- **Automatic Windows engine setup & YouTube fix:** SHA-256 verified auto-installer for missing ``yt-dlp``, ``ffmpeg``, ``ffprobe``, and ``node`` to user ``PATH`` (0 MB idle RAM), plus permanent fix for 31-byte YouTube ``videoplayback`` UMP downloads",
+            "- **Endurecimento completo de seguranca (v1.3.4):** protecao contra DNS rebinding (Host/CORS), validacao SSRF fail-closed (DNS e portas 80/443), validacao raster em miniaturas/imagens (bloqueando SVG/HTML/HLS), isolamento de configuracoes do Desktop na API local e remocao do search path inseguro ``%ProgramData%\\chocolatey\\bin``",
+            "- **Atualizador e arquivos locais mais seguros:** verificacao obrigatoria de ``SHA256SUMS.txt`` (fail-closed) em pasta privada com reverificacao no disco antes de executar, bloqueio de executaveis/scripts/UNC ao abrir arquivos pelo Desktop, extensoes seguras sem sobrescrita no acelerador e limpeza segura da extensao no desinstalador",
+            "- **Extensao MV3 blindada:** Shadow DOM fechado (``closed``) com validacao ``isTrusted``, autorizacao por remetente em todos os handlers do service worker e previa de imagens protegida contra SSRF (**lembre de atualizar/recarregar a extensao no navegador**)",
+            "- **Security hardening release (v1.3.4):** closes audit findings across the Go engine, Windows Desktop app, Installer, MV3 browser extension, and GitHub Actions CI/CD, including mandatory fail-closed ``SHA256SUMS.txt`` update verification, DNS-rebinding & SSRF defenses, closed Shadow DOM with ``isTrusted`` gating, and strict extension message authorization",
             "",
             "> **Note**: Siphon Desktop runs the local Go engine. Without loading the browser extension (Developer mode -> Load unpacked), websites cannot be scanned."
           ) -join "`n"
 
+          $sumsFile = Join-Path "release-dist" "SHA256SUMS.txt"
+          if (-not (Test-Path $sumsFile) -or (Get-Item $sumsFile).Length -eq 0) {
+            throw "Missing or empty SHA256SUMS.txt in release-dist."
+          }
+
           & gh release view "$env:TAG_NAME" *> $null
           if ($LASTEXITCODE -eq 0) {
-            & gh release upload "$env:TAG_NAME" $assets --clobber
-          } else {
-            & gh release create "$env:TAG_NAME" $assets --target "$env:TARGET_SHA" --title "Siphon $env:TAG_NAME" --notes "$notes" --latest
+            throw "Release $($env:TAG_NAME) already exists; refusing to overwrite published assets."
           }
+          & gh release create "$env:TAG_NAME" $assets --target "$env:TARGET_SHA" --title "Siphon $env:TAG_NAME" --notes "$notes" --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

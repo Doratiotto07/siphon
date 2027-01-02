@@ -1769,7 +1769,7 @@ function openChangelogModal(mode, data) {
   const installBtn = document.getElementById("changelog-install-btn");
   const bodyEl = document.getElementById("changelog-body");
 
-  const ver = data.version || data.latestVersion || "1.3.3";
+  const ver = data.version || data.latestVersion || "1.3.4";
   const fromVer = data.fromVersion || "";
 
   if (mode === "post-update") {
@@ -1827,7 +1827,7 @@ function renderUpdateBanner() {
   if (dot) dot.hidden = !hasUpdate;
 
   if (settingsTitle) {
-    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.3"}`;
+    settingsTitle.textContent = `${t("updatesStatusLabel")}: v${latestUpdateInfo.currentVersion || "1.3.4"}`;
   }
   if (settingsDesc) {
     if (latestUpdateInfo.error) {

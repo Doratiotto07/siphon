@@ -83,3 +83,61 @@ func TestExtFromMimeOrURL(t *testing.T) {
 		t.Fatalf("expected converted.jpg fallback, got %q", got)
 	}
 }
+
+func TestFetchImageToFileRejectsSVGAndHLS(t *testing.T) {
+	cases := []struct {
+		name string
+		ct   string
+		body []byte
+	}{
+		{"svg", "image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)},
+		{"spoofed-hls", "image/png", []byte("#EXTM3U\n#EXT-X-VERSION:3\nfile:///etc/passwd\n")},
+		{"spoofed-html", "image/jpeg", []byte("<!doctype html><html><body>hi</body></html>")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.ct)
+				_, _ = w.Write(tc.body)
+			}))
+			defer ts.Close()
+
+			svc := &Service{
+				baseDir:    t.TempDir(),
+				httpClient: ts.Client(),
+				ttl:        time.Minute,
+				items:      make(map[string]PreparedImage),
+			}
+			u, _ := url.Parse(ts.URL + "/bad")
+			dest := filepath.Join(t.TempDir(), "bad.tmp")
+			if _, _, err := svc.fetchImageToFile(context.Background(), u, "", "", dest); err == nil {
+				t.Fatalf("expected %s payload to be rejected", tc.name)
+			}
+		})
+	}
+}
+
+func TestOpenFileRejectsExpiredItem(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "img.png")
+	if err := os.WriteFile(f, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{
+		baseDir: dir,
+		ttl:     time.Minute,
+		items: map[string]PreparedImage{
+			"0123456789abcdef": {
+				ID:        "0123456789abcdef",
+				Filename:  "img.png",
+				MimeType:  "image/png",
+				filePath:  f,
+				dir:       dir,
+				createdAt: time.Now().Add(-2 * time.Minute),
+			},
+		},
+	}
+	if _, _, _, err := svc.OpenFile("0123456789abcdef"); err == nil {
+		t.Fatal("expected OpenFile to reject expired item")
+	}
+}

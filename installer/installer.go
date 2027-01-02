@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -18,7 +20,7 @@ import (
 
 const (
 	appName    = "Siphon"
-	appVersion = "1.3.3"
+	appVersion = "1.3.4"
 )
 
 type DriveInfo struct {
@@ -219,7 +221,7 @@ func (i *Installer) Install(opts InstallOptions) (InstallResult, error) {
 	if extBytes, extErr := i.payload.ReadFile("payload/Siphon-Extension.zip"); extErr == nil && len(extBytes) > 0 {
 		i.emit(62, "extension", msg("Copiando pacote da extensao...", "Copying extension package..."))
 		extZipPath = filepath.Join(installDir, "Siphon-Extension.zip")
-		if err := os.WriteFile(extZipPath, extBytes, 0o644); err != nil {
+		if err := os.WriteFile(extZipPath, extBytes, 0o600); err != nil {
 			return InstallResult{}, fmt.Errorf("failed to write Siphon-Extension.zip: %w", err)
 		}
 		totalSize += int64(len(extBytes))
@@ -228,6 +230,9 @@ func (i *Installer) Install(opts InstallOptions) (InstallResult, error) {
 			extDir = strings.TrimSpace(opts.ExtensionDir)
 			if extDir == "" {
 				extDir = filepath.Join(installDir, "extension")
+			}
+			if isUNCOrDevicePath(extDir) {
+				return InstallResult{}, errors.New("invalid extension directory")
 			}
 			extDir = filepath.Clean(extDir)
 			i.emit(72, "extension", msg("Extraindo arquivos da extensao...", "Extracting extension files..."))
@@ -238,7 +243,7 @@ func (i *Installer) Install(opts InstallOptions) (InstallResult, error) {
 	}
 
 	i.emit(82, "shortcuts", msg("Criando atalhos e desinstalador...", "Creating shortcuts and uninstaller..."))
-	uninstallPath, err := writeUninstaller(installDir)
+	uninstallPath, err := writeUninstaller(installDir, extDir)
 	if err != nil {
 		return InstallResult{}, fmt.Errorf("failed to write uninstaller: %w", err)
 	}
@@ -334,8 +339,24 @@ func normalizeDriveRoot(root string) string {
 	return strings.ToUpper(r[:2]) + "\\"
 }
 
+func isUNCOrDevicePath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	if strings.ContainsRune(p, 0) {
+		return true
+	}
+	return strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) ||
+		strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`)
+}
+
 func normalizeInstallDir(raw string) string {
-	cleaned := filepath.Clean(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || isUNCOrDevicePath(trimmed) {
+		return ""
+	}
+	cleaned := filepath.Clean(trimmed)
 	if cleaned == "" || cleaned == "." {
 		return ""
 	}
@@ -357,12 +378,26 @@ func defaultInstallDir(drives []DriveInfo) string {
 	return filepath.Join(`C:\`, appName)
 }
 
+var (
+	fallbackExtDirOnce sync.Once
+	fallbackExtDirPath string
+)
+
 func defaultExtensionDir() string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
 		return filepath.Join(home, "Downloads", "Siphon-Extension")
 	}
-	return filepath.Join(os.TempDir(), "Siphon-Extension")
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "Siphon", "Extension")
+	}
+	fallbackExtDirOnce.Do(func() {
+		if dir, err := os.MkdirTemp("", "siphon-ext-*"); err == nil {
+			_ = os.Chmod(dir, 0o700)
+			fallbackExtDirPath = dir
+		}
+	})
+	return fallbackExtDirPath
 }
 
 func migrateLegacyUserData(oldDir string) {
@@ -421,7 +456,19 @@ func writeFileWithRetry(path string, data []byte, perm os.FileMode) error {
 	return lastErr
 }
 
-func writeUninstaller(installDir string) (string, error) {
+type installManifest struct {
+	ExtensionDir string `json:"extensionDir,omitempty"`
+}
+
+func writeUninstaller(installDir, extDir string) (string, error) {
+	manifestBytes, err := json.MarshalIndent(installManifest{ExtensionDir: strings.TrimSpace(extDir)}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "install-manifest.json"), manifestBytes, 0o600); err != nil {
+		return "", err
+	}
+
 	psScript := `$ErrorActionPreference = 'SilentlyContinue'
 $InstallDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Get-Process -Name 'Siphon' -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -429,26 +476,66 @@ Start-Sleep -Milliseconds 300
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Siphon' -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Siphon' -Recurse -Force -ErrorAction SilentlyContinue
 $Desktop = [Environment]::GetFolderPath('Desktop')
-if ($Desktop) { Remove-Item -Path (Join-Path $Desktop 'Siphon.lnk') -Force -ErrorAction SilentlyContinue }
+if ($Desktop) { Remove-Item -LiteralPath (Join-Path $Desktop 'Siphon.lnk') -Force -ErrorAction SilentlyContinue }
 $StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Siphon'
-if (Test-Path $StartMenu) { Remove-Item -Path $StartMenu -Recurse -Force -ErrorAction SilentlyContinue }
-$cmd = "timeout /t 2 /nobreak >nul & rmdir /s /q ""$InstallDir"""
-Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $cmd -WindowStyle Hidden
+if (Test-Path -LiteralPath $StartMenu) { Remove-Item -LiteralPath $StartMenu -Recurse -Force -ErrorAction SilentlyContinue }
+
+# Clean up unpacked browser extension directory recorded during install so the extension
+# cannot stay active trusting 127.0.0.1:8787 after uninstall.
+$ManifestPath = Join-Path $InstallDir 'install-manifest.json'
+if (Test-Path -LiteralPath $ManifestPath) {
+    try {
+        $Meta = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+        $ExtDir = [string]$Meta.extensionDir
+        if ($ExtDir -and $ExtDir.Length -ge 6 -and (Test-Path -LiteralPath $ExtDir)) {
+            $ExtManifest = Join-Path $ExtDir 'manifest.json'
+            if (Test-Path -LiteralPath $ExtManifest) {
+                $RawExt = Get-Content -LiteralPath $ExtManifest -Raw -ErrorAction SilentlyContinue
+                if ($RawExt -and $RawExt -match 'Siphon') {
+                    Remove-Item -LiteralPath $ExtDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch {}
+}
+
+# Remove transient updater/temp caches created under user profile.
+$LocalSiphon = Join-Path $env:LOCALAPPDATA 'Siphon'
+foreach ($Sub in @('updates', 'temp')) {
+    $P = Join-Path $LocalSiphon $Sub
+    if ($LocalSiphon -and (Test-Path -LiteralPath $P)) {
+        Remove-Item -LiteralPath $P -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+$PendingUpdate = Join-Path (Join-Path $env:APPDATA 'Siphon') 'pending-update.json'
+if ($env:APPDATA -and (Test-Path -LiteralPath $PendingUpdate)) {
+    Remove-Item -LiteralPath $PendingUpdate -Force -ErrorAction SilentlyContinue
+}
+
+# Delayed self-removal passing path via environment variable to avoid shell interpolation.
+$env:SIPHON_DEL_DIR = $InstallDir
+Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-Command','Start-Sleep -Seconds 2; if ($env:SIPHON_DEL_DIR -and (Test-Path -LiteralPath $env:SIPHON_DEL_DIR)) { Remove-Item -LiteralPath $env:SIPHON_DEL_DIR -Recurse -Force -ErrorAction SilentlyContinue }' -WindowStyle Hidden
 `
 	psPath := filepath.Join(installDir, "uninstall.ps1")
-	if err := os.WriteFile(psPath, []byte(psScript), 0o644); err != nil {
+	if err := os.WriteFile(psPath, []byte(psScript), 0o600); err != nil {
 		return "", err
 	}
 	cmdScript := "@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0uninstall.ps1\"\r\n"
 	cmdPath := filepath.Join(installDir, "uninstall.cmd")
-	if err := os.WriteFile(cmdPath, []byte(cmdScript), 0o644); err != nil {
+	if err := os.WriteFile(cmdPath, []byte(cmdScript), 0o600); err != nil {
 		return "", err
 	}
 	return cmdPath, nil
 }
 
 func unzipSecure(data []byte, destDir string) error {
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if isUNCOrDevicePath(destDir) {
+		return errors.New("invalid destination directory")
+	}
+	if fi, err := os.Lstat(destDir); err == nil && (fi.Mode()&os.ModeSymlink) != 0 {
+		return errors.New("refusing symlink destination directory")
+	}
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(destDir)
@@ -462,7 +549,11 @@ func unzipSecure(data []byte, destDir string) error {
 		return err
 	}
 
+	const maxEntryBytes = 25 << 20
 	for _, f := range zr.File {
+		if (f.Mode() & os.ModeSymlink) != 0 {
+			return fmt.Errorf("symlink archive entry not allowed: %s", f.Name)
+		}
 		if strings.Contains(f.Name, "..") {
 			return fmt.Errorf("invalid archive entry: %s", f.Name)
 		}
@@ -471,13 +562,13 @@ func unzipSecure(data []byte, destDir string) error {
 			return fmt.Errorf("invalid archive entry: %s", f.Name)
 		}
 		if f.FileInfo().IsDir() {
-			if err := root.MkdirAll(rel, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o700); err != nil {
 				return err
 			}
 			continue
 		}
 		if dir := filepath.Dir(rel); dir != "." && dir != "" {
-			if err := root.MkdirAll(dir, 0o755); err != nil {
+			if err := root.MkdirAll(dir, 0o700); err != nil {
 				return err
 			}
 		}
@@ -485,16 +576,21 @@ func unzipSecure(data []byte, destDir string) error {
 		if err != nil {
 			return err
 		}
-		dst, err := root.Create(rel)
+		dst, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.CopyN(dst, rc, 25<<20)
+		written, copyErr := io.CopyN(dst, rc, maxEntryBytes+1)
 		_ = rc.Close()
 		closeErr := dst.Close()
 		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+			_ = root.Remove(rel)
 			return copyErr
+		}
+		if written > maxEntryBytes {
+			_ = root.Remove(rel)
+			return fmt.Errorf("archive entry exceeds size limit: %s", f.Name)
 		}
 		if closeErr != nil {
 			return closeErr

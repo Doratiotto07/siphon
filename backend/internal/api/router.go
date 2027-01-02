@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"io"
 	"net/http"
 	"os/exec"
@@ -31,6 +32,7 @@ type Server struct {
 	localToken        string
 	httpClient        *http.Client
 	mux               *http.ServeMux
+	inspectSem        chan struct{}
 
 	extMu       sync.RWMutex
 	lastExtSeen time.Time
@@ -69,6 +71,7 @@ func NewServerWithDeps(
 		localToken: cfg.LocalToken,
 		httpClient: validator.NewSafeHTTPClient(8 * time.Second),
 		mux:        http.NewServeMux(),
+		inspectSem: make(chan struct{}, 4),
 	}
 	s.routes()
 	return s
@@ -117,9 +120,10 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if strings.EqualFold(r.Header.Get("X-Siphon-Client"), "extension") ||
-		strings.HasPrefix(r.Header.Get("Origin"), "chrome-extension://") ||
-		strings.HasPrefix(r.Header.Get("Origin"), "extension://") {
+	origin := r.Header.Get("Origin")
+	isExtOrigin := strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "extension://")
+	tokenOK := s.localToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Local-Token")), []byte(s.localToken)) == 1
+	if tokenOK && isExtOrigin && strings.EqualFold(r.Header.Get("X-Siphon-Client"), "extension") {
 		s.extMu.Lock()
 		s.lastExtSeen = time.Now()
 		s.extMu.Unlock()
@@ -144,34 +148,72 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	toolVerMu    sync.Mutex
-	toolVerCache = make(map[string]cachedToolVer)
+	toolVerMu       sync.Mutex
+	toolVerCache    = make(map[string]cachedToolVer)
+	toolVerInFlight = make(map[string]*probeCall)
 )
 
 type cachedToolVer struct {
 	val   string
+	ok    bool
 	until time.Time
+}
+
+type probeCall struct {
+	done chan struct{}
+	val  string
 }
 
 func probeToolVersion(ctx context.Context, bin, flag string) string {
 	key := bin + "|" + flag
+	now := time.Now()
 	toolVerMu.Lock()
-	if c, ok := toolVerCache[key]; ok && time.Now().Before(c.until) {
+	if c, ok := toolVerCache[key]; ok && now.Before(c.until) {
 		toolVerMu.Unlock()
 		return c.val
 	}
+	if call, running := toolVerInFlight[key]; running {
+		toolVerMu.Unlock()
+		select {
+		case <-call.done:
+			return call.val
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	call := &probeCall{done: make(chan struct{})}
+	toolVerInFlight[key] = call
 	toolVerMu.Unlock()
 
-	cmd := exec.CommandContext(ctx, bin, flag)
+	// Run probe with an independent bounded timeout so one client disconnecting
+	// cannot abort the shared probe or poison the cache for other callers.
+	probeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, bin, flag)
 	procutil.HideWindow(cmd)
 	out, err := cmd.Output()
 	val := ""
+	ok := false
 	if err == nil {
 		firstLine := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
 		val = strings.TrimSpace(firstLine)
+		ok = val != ""
 	}
+
 	toolVerMu.Lock()
-	toolVerCache[key] = cachedToolVer{val: val, until: time.Now().Add(5 * time.Minute)}
+	if ok {
+		toolVerCache[key] = cachedToolVer{val: val, ok: true, until: time.Now().Add(5 * time.Minute)}
+	} else if probeCtx.Err() == nil {
+		// Short negative cache only on definitive non-cancelled errors, never overwriting a valid cache entry.
+		if prev, exists := toolVerCache[key]; !exists || !prev.ok || time.Now().After(prev.until) {
+			toolVerCache[key] = cachedToolVer{val: "", ok: false, until: time.Now().Add(10 * time.Second)}
+		}
+	}
+	call.val = val
+	delete(toolVerInFlight, key)
+	close(call.done)
 	toolVerMu.Unlock()
+
 	return val
 }

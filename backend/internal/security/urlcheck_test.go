@@ -2,18 +2,24 @@ package security
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
 type fakeResolver struct {
 	addrs []netip.Addr
+	err   error
 }
 
 func (f fakeResolver) LookupNetIP(_ context.Context, _, _ string) ([]netip.Addr, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	return f.addrs, nil
 }
 
@@ -101,5 +107,64 @@ func TestSanitizeFilename(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("SanitizeFilename(%q, %q) = %q, want %q", tc.title, tc.ext, got, tc.want)
 		}
+	}
+}
+
+func TestURLValidatorBlocksPortsDNSFailClosedAndSpecialIPs(t *testing.T) {
+	publicV := NewURLValidatorWithResolver(fakeResolver{
+		addrs: []netip.Addr{netip.MustParseAddr("93.184.216.34")},
+	})
+	for _, bad := range []string{
+		"http://example.com:6379/secret",
+		"https://example.com:8080/video.mp4",
+		"http://localhost./admin",
+		"https://1.0.0.127.in-addr.arpa/",
+	} {
+		if _, err := publicV.Validate(context.Background(), bad); err == nil {
+			t.Fatalf("expected %q to be blocked by Validate", bad)
+		}
+	}
+
+	// DNS failures and empty results must fail closed.
+	errDNS := NewURLValidatorWithResolver(fakeResolver{err: errors.New("dns timeout")})
+	if _, err := errDNS.Validate(context.Background(), "https://example.com/video"); err == nil {
+		t.Fatal("expected DNS error to fail closed")
+	}
+	emptyDNS := NewURLValidatorWithResolver(fakeResolver{addrs: nil})
+	if _, err := emptyDNS.Validate(context.Background(), "https://example.com/video"); err == nil {
+		t.Fatal("expected empty DNS result to fail closed")
+	}
+
+	// Special IP ranges (CGNAT, NAT64-loopback, 6to4-loopback, reserved).
+	for _, ip := range []string{
+		"100.64.0.1",
+		"0.0.0.1",
+		"198.18.0.1",
+		"240.0.0.1",
+		"64:ff9b::7f00:1",
+		"2002:7f00:0001::1",
+		"2001:db8::1",
+	} {
+		v := NewURLValidatorWithResolver(fakeResolver{addrs: []netip.Addr{netip.MustParseAddr(ip)}})
+		if _, err := v.Validate(context.Background(), "https://special.example.com/a"); err == nil {
+			t.Fatalf("expected IP %s to be blocked", ip)
+		}
+	}
+}
+
+func TestPathSecurityHelpers(t *testing.T) {
+	for _, p := range []string{`\\evil\share\a`, `//evil/share`, `\??\C:\Windows`} {
+		if !IsUNCOrDevicePath(p) {
+			t.Fatalf("expected IsUNCOrDevicePath(%q) == true", p)
+		}
+	}
+	root := t.TempDir()
+	inside := filepath.Join(root, "sub", "file.mp4")
+	if _, err := PathWithinRoot(root, inside); err != nil {
+		t.Fatalf("expected %q to be inside %q: %v", inside, root, err)
+	}
+	outside := filepath.Join(t.TempDir(), "escape.mp4")
+	if _, err := PathWithinRoot(root, outside); err == nil {
+		t.Fatalf("expected %q NOT to be inside %q", outside, root)
 	}
 }

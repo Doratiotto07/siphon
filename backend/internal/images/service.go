@@ -20,7 +20,10 @@ import (
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
-const maxImageBytes = 35 << 20 // 35 MiB
+const (
+	maxImageBytes     = 35 << 20 // 35 MiB
+	maxPreparedImages = 100
+)
 
 var imageCopyBufPool = sync.Pool{
 	New: func() any {
@@ -63,7 +66,13 @@ type Service struct {
 
 func NewService(tempDir, ffmpegBin string, validator *security.URLValidator, ttl time.Duration) *Service {
 	baseDir := filepath.Join(tempDir, "images")
-	_ = os.MkdirAll(baseDir, 0o755)
+	_ = security.EnsurePrivateDir(baseDir)
+	// Remove orphaned prepared-image directories left behind by previous runs.
+	if entries, err := os.ReadDir(baseDir); err == nil {
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(baseDir, e.Name()))
+		}
+	}
 	if validator == nil {
 		validator = security.NewURLValidator()
 	}
@@ -74,6 +83,20 @@ func NewService(tempDir, ffmpegBin string, validator *security.URLValidator, ttl
 		httpClient: validator.NewSafeHTTPClient(20 * time.Second),
 		ttl:        ttl,
 		items:      make(map[string]PreparedImage),
+	}
+}
+
+// Shutdown removes all prepared-image temp directories on graceful exit.
+func (s *Service) Shutdown() {
+	s.mu.Lock()
+	dirs := make([]string, 0, len(s.items))
+	for id, item := range s.items {
+		dirs = append(dirs, item.dir)
+		delete(s.items, id)
+	}
+	s.mu.Unlock()
+	for _, d := range dirs {
+		_ = os.RemoveAll(d)
 	}
 }
 
@@ -93,7 +116,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 
 	id := newID()
 	dir := filepath.Join(s.baseDir, id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := security.EnsurePrivateDir(dir); err != nil {
 		return PreparedImage{}, err
 	}
 	tmpPath := filepath.Join(dir, "download.tmp")
@@ -148,7 +171,12 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 		}
 		convName := convertedFilenameForFormat(targetFmt)
 		convPath := filepath.Join(dir, convName)
-		cmd := exec.CommandContext(ctx, s.ffmpegBin, "-y", "-loglevel", "error", "-i", rawPath, convPath)
+		ffArgs := []string{"-y", "-loglevel", "error", "-protocol_whitelist", "file"}
+		if origExt != "avif" {
+			ffArgs = append(ffArgs, "-f", "image2")
+		}
+		ffArgs = append(ffArgs, "-i", rawPath, "-frames:v", "1", convPath)
+		cmd := exec.CommandContext(ctx, s.ffmpegBin, ffArgs...)
 		procutil.HideWindow(cmd)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -156,6 +184,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 			_ = os.RemoveAll(dir)
 			return PreparedImage{}, fmt.Errorf("falha ao converter imagem: %s", strings.TrimSpace(stderr.String()))
 		}
+		_ = os.Chmod(convPath, 0o600)
 		_ = os.Remove(rawPath)
 		finalPath = convPath
 		finalExt = targetFmt
@@ -190,18 +219,50 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 		createdAt: time.Now(),
 	}
 
+	var evictedDir string
 	s.mu.Lock()
 	s.items[id] = item
+	if len(s.items) > maxPreparedImages {
+		var oldestID string
+		var oldestAt time.Time
+		for curID, cur := range s.items {
+			if curID == id {
+				continue
+			}
+			if oldestID == "" || cur.createdAt.Before(oldestAt) {
+				oldestID = curID
+				oldestAt = cur.createdAt
+			}
+		}
+		if oldestID != "" {
+			evictedDir = s.items[oldestID].dir
+			delete(s.items, oldestID)
+		}
+	}
 	s.mu.Unlock()
+	if evictedDir != "" {
+		_ = os.RemoveAll(evictedDir)
+	}
 	return item, nil
 }
 
 func (s *Service) OpenFile(id string) (*os.File, PreparedImage, func(), error) {
-	s.mu.RLock()
+	s.mu.Lock()
 	item, ok := s.items[id]
-	s.mu.RUnlock()
 	if !ok {
+		s.mu.Unlock()
 		return nil, PreparedImage{}, nil, fmt.Errorf("image not found")
+	}
+	if s.ttl > 0 && time.Since(item.createdAt) > s.ttl {
+		delete(s.items, id)
+		s.mu.Unlock()
+		_ = os.RemoveAll(item.dir)
+		return nil, PreparedImage{}, nil, fmt.Errorf("image expired")
+	}
+	s.mu.Unlock()
+
+	if err := security.VerifyExistingFilePrivate(item.filePath); err != nil {
+		return nil, PreparedImage{}, nil, fmt.Errorf("image path invalid")
 	}
 	f, err := os.Open(item.filePath)
 	if err != nil {
@@ -218,18 +279,52 @@ func (s *Service) OpenFile(id string) (*os.File, PreparedImage, func(), error) {
 
 func (s *Service) CleanupExpired() {
 	cutoff := time.Now().Add(-s.ttl)
-	var dirs []string
-	s.mu.Lock()
+	type expiredItem struct {
+		id  string
+		dir string
+	}
+	var expired []expiredItem
+	s.mu.RLock()
 	for id, item := range s.items {
 		if item.createdAt.Before(cutoff) {
-			dirs = append(dirs, item.dir)
-			delete(s.items, id)
+			expired = append(expired, expiredItem{id: id, dir: item.dir})
 		}
 	}
-	s.mu.Unlock()
-	for _, d := range dirs {
-		_ = os.RemoveAll(d)
+	s.mu.RUnlock()
+	for _, e := range expired {
+		if err := os.RemoveAll(e.dir); err == nil {
+			s.mu.Lock()
+			if cur, ok := s.items[e.id]; ok && cur.dir == e.dir {
+				delete(s.items, e.id)
+			}
+			s.mu.Unlock()
+		}
 	}
+}
+
+func detectSafeRasterImage(head []byte) (string, bool) {
+	if len(head) >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF {
+		return "image/jpeg", true
+	}
+	if len(head) >= 8 && bytes.Equal(head[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return "image/png", true
+	}
+	if len(head) >= 6 && (bytes.Equal(head[:6], []byte("GIF87a")) || bytes.Equal(head[:6], []byte("GIF89a"))) {
+		return "image/gif", true
+	}
+	if len(head) >= 12 && bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")) {
+		return "image/webp", true
+	}
+	if len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) {
+		brand := string(head[8:12])
+		if brand == "avif" || brand == "avis" || brand == "mif1" || brand == "heic" || brand == "heix" {
+			return "image/avif", true
+		}
+	}
+	if len(head) >= 2 && head[0] == 'B' && head[1] == 'M' {
+		return "image/bmp", true
+	}
+	return "", false
 }
 
 func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer, userAgent, destPath string) (int64, string, error) {
@@ -273,6 +368,9 @@ func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer
 	if ct != "" && !strings.HasPrefix(ct, "image/") && ct != "application/octet-stream" {
 		return 0, "", fmt.Errorf("URL did not return an image (Content-Type: %s)", ct)
 	}
+	if ct == "image/svg+xml" {
+		return 0, "", fmt.Errorf("SVG images are not allowed")
+	}
 
 	limited := io.LimitReader(resp.Body, maxImageBytes+1)
 	var head [512]byte
@@ -283,11 +381,13 @@ func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer
 	if headN == 0 {
 		return 0, "", fmt.Errorf("empty image response")
 	}
-	if ct == "" || ct == "application/octet-stream" {
-		ct = http.DetectContentType(head[:headN])
+	detectedMime, ok := detectSafeRasterImage(head[:headN])
+	if !ok {
+		return 0, "", fmt.Errorf("response bytes do not match a supported raster image format")
 	}
+	ct = detectedMime
 
-	out, err := os.Create(destPath)
+	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, "", err
 	}

@@ -15,10 +15,15 @@ permissions:
   contents: read
   security-events: write
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 jobs:
   analyze:
     name: "codeql (${{ matrix.language }})"
     runs-on: "ubuntu-latest"
+    timeout-minutes: 20
     strategy:
       fail-fast: true
       matrix:
@@ -34,17 +39,25 @@ jobs:
         uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7
         with:
           go-version: "stable"
-          cache-dependency-path: "backend/go.mod"
+          cache-dependency-path: |
+            backend/go.mod
+            desktop/go.mod
+            installer/go.mod
 
       - name: "Inicializar CodeQL"
         uses: "github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c" # v4
         with:
           languages: "${{ matrix.language }}"
 
-      - name: "Compilar Go para analise"
+      - name: "Compilar modulos Go para analise (backend, desktop, installer)"
         if: "matrix.language == 'go'"
-        working-directory: "backend"
-        run: 'go build "./..."'
+        run: |
+          set -euo pipefail
+          mkdir -p "desktop/embed" "installer/payload"
+          touch "desktop/embed/Siphon-Extension.zip" "installer/payload/.placeholder"
+          (cd "backend" && go build "./...")
+          (cd "desktop" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build "./...")
+          (cd "installer" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build "./...")
 
       - name: "Executar analise CodeQL"
         uses: "github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c" # v4

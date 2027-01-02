@@ -124,11 +124,25 @@ func newUpdaterService() *updaterService {
 	}
 }
 
+var (
+	fallbackPendingPathOnce sync.Once
+	fallbackPendingPathVal  string
+)
+
 func defaultPendingUpdatePath() string {
 	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
 		return filepath.Join(cfgDir, "Siphon", "pending-update.json")
 	}
-	return filepath.Join(os.TempDir(), "Siphon", "pending-update.json")
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "Siphon", "pending-update.json")
+	}
+	fallbackPendingPathOnce.Do(func() {
+		if dir, err := os.MkdirTemp("", "siphon-state-*"); err == nil {
+			_ = os.Chmod(dir, 0o700)
+			fallbackPendingPathVal = filepath.Join(dir, "pending-update.json")
+		}
+	})
+	return fallbackPendingPathVal
 }
 
 func normalizeVersion(v string) string {
@@ -444,14 +458,14 @@ func (u *updaterService) fetchReleaseByVersion(ctx context.Context, version stri
 }
 
 func (u *updaterService) savePendingUpdate(rec pendingUpdateRecord) error {
-	if err := os.MkdirAll(filepath.Dir(u.pendingFilePath), 0o755); err != nil {
-		return err
+	if strings.TrimSpace(u.pendingFilePath) == "" {
+		return errors.New("pending update path unavailable")
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(u.pendingFilePath, raw, 0o644)
+	return writeFileAtomicPrivate(u.pendingFilePath, raw)
 }
 
 func (u *updaterService) loadPendingUpdate() *pendingUpdateRecord {
@@ -517,23 +531,40 @@ func (u *updaterService) DownloadAndLaunch(ctx context.Context, lang string, onP
 
 	client := newGitHubHTTPClient(10 * time.Minute)
 
-	// Optional SHA-256 verification from SHA256SUMS.txt when published alongside the installer.
-	expectedSHA := ""
-	if info.ChecksumsURL != "" {
-		if _, err := validateReleaseAssetURL(info.ChecksumsURL); err == nil {
-			reqSum, err := http.NewRequestWithContext(ctx, http.MethodGet, info.ChecksumsURL, nil)
-			if err == nil {
-				reqSum.Header.Set("User-Agent", "Siphon-Desktop/"+appVersion)
-				if respSum, err := client.Do(reqSum); err == nil {
-					if respSum.StatusCode == http.StatusOK {
-						if rawSums, err := io.ReadAll(io.LimitReader(respSum.Body, maxChecksumsBytes)); err == nil {
-							expectedSHA = parseSHA256Sums(string(rawSums), safeName)
-						}
-					}
-					_ = respSum.Body.Close()
-				}
-			}
-		}
+	// Fail closed: require SHA256SUMS.txt checksum matching safeName before downloading or launching.
+	if info.ChecksumsURL == "" {
+		return errors.New(localizedMsg(lang,
+			"Verificacao de integridade (SHA256SUMS.txt) obrigatoria nao encontrada nesta release.",
+			"Required SHA-256 checksum manifest (SHA256SUMS.txt) not found in this release.",
+		))
+	}
+	if _, err := validateReleaseAssetURL(info.ChecksumsURL); err != nil {
+		return err
+	}
+	reqSum, err := http.NewRequestWithContext(ctx, http.MethodGet, info.ChecksumsURL, nil)
+	if err != nil {
+		return err
+	}
+	reqSum.Header.Set("User-Agent", "Siphon-Desktop/"+appVersion)
+	respSum, err := client.Do(reqSum)
+	if err != nil {
+		return fmt.Errorf("failed to download SHA256SUMS.txt: %w", err)
+	}
+	rawSums, readSumsErr := io.ReadAll(io.LimitReader(respSum.Body, maxChecksumsBytes))
+	sumStatus := respSum.StatusCode
+	_ = respSum.Body.Close()
+	if sumStatus != http.StatusOK || readSumsErr != nil {
+		return errors.New(localizedMsg(lang,
+			"Falha ao obter SHA256SUMS.txt da release; atualizacao cancelada por seguranca.",
+			"Failed to fetch SHA256SUMS.txt from release; update aborted for safety.",
+		))
+	}
+	expectedSHA := parseSHA256Sums(string(rawSums), safeName)
+	if expectedSHA == "" {
+		return errors.New(localizedMsg(lang,
+			"Hash SHA-256 do instalador ausente em SHA256SUMS.txt; atualizacao cancelada.",
+			"Installer SHA-256 checksum missing in SHA256SUMS.txt; update aborted.",
+		))
 	}
 
 	emit(UpdateProgress{
@@ -562,9 +593,21 @@ func (u *updaterService) DownloadAndLaunch(ctx context.Context, lang string, onP
 		totalBytes = info.AssetSize
 	}
 
-	updateDir := filepath.Join(os.TempDir(), "Siphon-Update")
-	if err := os.MkdirAll(updateDir, 0o755); err != nil {
+	// Stage installer inside a private randomized directory under the user's cache dir (never predictable os.TempDir()/Siphon-Update).
+	var baseUpdatesDir string
+	if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil && cacheDir != "" {
+		candidate := filepath.Join(cacheDir, "Siphon", "updates")
+		if err := ensurePrivateDir(candidate); err == nil {
+			baseUpdatesDir = candidate
+		}
+	}
+	updateDir, err := os.MkdirTemp(baseUpdatesDir, "update-*")
+	if err != nil {
 		return err
+	}
+	_ = os.Chmod(updateDir, 0o700)
+	if isSymlinkPath(updateDir) {
+		return errors.New("update staging directory failed symlink safety check")
 	}
 	root, err := os.OpenRoot(updateDir)
 	if err != nil {
@@ -572,7 +615,7 @@ func (u *updaterService) DownloadAndLaunch(ctx context.Context, lang string, onP
 	}
 	defer root.Close()
 
-	dst, err := root.Create(safeName)
+	dst, err := root.OpenFile(safeName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -627,19 +670,24 @@ func (u *updaterService) DownloadAndLaunch(ctx context.Context, lang string, onP
 		return err
 	}
 
-	if expectedSHA != "" {
-		emit(UpdateProgress{
-			Stage:           "verifying",
-			Percent:         97,
-			DownloadedBytes: downloaded,
-			TotalBytes:      totalBytes,
-			Message:         localizedMsg(lang, "Verificando integridade SHA-256...", "Verifying SHA-256 integrity..."),
-		})
-		actualSHA := strings.ToLower(hex.EncodeToString(hasher.Sum(nil)))
-		if actualSHA != expectedSHA {
-			_ = root.Remove(safeName)
-			return errors.New(localizedMsg(lang, "Falha na verificacao SHA-256 do instalador.", "Installer SHA-256 checksum verification failed."))
-		}
+	emit(UpdateProgress{
+		Stage:           "verifying",
+		Percent:         97,
+		DownloadedBytes: downloaded,
+		TotalBytes:      totalBytes,
+		Message:         localizedMsg(lang, "Verificando integridade SHA-256...", "Verifying SHA-256 integrity..."),
+	})
+	actualSHA := strings.ToLower(hex.EncodeToString(hasher.Sum(nil)))
+	if actualSHA != expectedSHA {
+		_ = root.Remove(safeName)
+		return errors.New(localizedMsg(lang, "Falha na verificacao SHA-256 do instalador.", "Installer SHA-256 checksum verification failed."))
+	}
+
+	installerFullPath := filepath.Join(updateDir, safeName)
+	// Re-verify the written file on disk right before launch to detect tampering/TOCTOU.
+	if err := verifyFileSHA256(installerFullPath, expectedSHA); err != nil {
+		_ = root.Remove(safeName)
+		return errors.New(localizedMsg(lang, "Falha na reverificacao SHA-256 do instalador no disco.", "Installer on-disk SHA-256 re-verification failed."))
 	}
 
 	// Persist release changelog so the upgraded Siphon shows the "What's New" modal on next launch.
@@ -661,7 +709,6 @@ func (u *updaterService) DownloadAndLaunch(ctx context.Context, lang string, onP
 		Message:         localizedMsg(lang, "Abrindo instalador da atualizacao...", "Launching update installer..."),
 	})
 
-	installerFullPath := filepath.Join(updateDir, safeName)
 	if err := openFileInOS(installerFullPath); err != nil {
 		return err
 	}
@@ -680,18 +727,20 @@ func defaultChangelogForVersion(version, lang string) string {
 	if strings.EqualFold(lang, "en") {
 		return strings.Join([]string{
 			"### What's New in Siphon v" + version,
-			"- **Automatic YouTube / 4K / Audio engine setup (zero terminal, 0 MB idle RAM):** Siphon Desktop now automatically installs missing official `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, and `node.exe` (SHA-256 verified) into `%LOCALAPPDATA%\\Siphon\\bin`, registers them in Windows user `PATH`, and wires `--js-runtimes node` for YouTube",
-			"- **Fixed YouTube `videoplayback` 31-byte download bug:** blocked YouTube UMP/SABR control chunks (`ump=1`, `sabr=1`, `application/vnd.yt-ump`) from falling back into raw HTTP downloads while keeping progressive anime/Blogger streams working",
-			"- **YouTube homepage card permalink detection + 1-click engine updater:** click **Install / Update engine** anytime in Overview to update `yt-dlp` and check `YT-DLP`, `FFMPEG / FFPROBE`, and `NODE.JS` live status",
-			"- **Includes all v1.3.1-v1.3.2 improvements:** up to 88% lower tray RAM, animated 16-bit orange orb, extension CORS & reload stability fixes, and automatic releases on `main`",
+			"- **Comprehensive security hardening across Desktop, Go engine, Installer, and MV3 Extension:** strict loopback Host/CORS protection against DNS rebinding, fail-closed DNS/port SSRF validation, raster-only thumbnail & image verification (blocking SVG/HTML/HLS), and isolated extension settings sync",
+			"- **Mandatory SHA-256 self-updater verification:** updates now require a valid `SHA256SUMS.txt` digest, stage into a private per-user directory, and re-verify on-disk SHA-256 before launching",
+			"- **Safer local file handling & Windows binary resolution:** removed shared `%ProgramData%\\chocolatey\\bin` search path, blocked opening executable/script/UNC paths from Desktop, enforced safe download extensions & non-overwriting downloads, and added clean extension removal on uninstall",
+			"- **Hardened browser extension (MV3):** closed Shadow DOM + `isTrusted` event checks, strict sender authorization on every background message handler, and SSRF-hardened image previews (reload the updated extension package to apply)",
+			"- **Includes all v1.3.3 improvements:** automatic SHA-256 verified `yt-dlp`/`ffmpeg`/`ffprobe`/`node` engine setup and YouTube UMP/SABR 31-byte fix",
 		}, "\n")
 	}
 	return strings.Join([]string{
 		"### Novidades do Siphon v" + version,
-		"- **Instalacao automatica do motor YouTube / 4K / Audio (sem terminal, 0 MB RAM em repouso):** o Siphon Desktop agora instala automaticamente o que estiver faltando (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` e `node.exe` oficiais com verificacao **SHA-256**) em `%LOCALAPPDATA%\\Siphon\\bin`, adiciona no `PATH` do usuario no Windows e ativa `--js-runtimes node` no YouTube",
-		"- **Correcao definitiva do bug do YouTube baixando `videoplayback` de `31 B`:** bloqueado o fallback para pacotes de controle UMP/SABR (`ump=1`, `sabr=1`, `application/vnd.yt-ump`), mantendo sites de anime e streams progressivos funcionando normalmente",
-		"- **Card de Node.js + botao 1 clique em Visao Geral:** acompanhe `YT-DLP`, `FFMPEG / FFPROBE` e `NODE.JS` em tempo real e clique em **Instalar / Atualizar motor** quando quiser, alem da deteccao de links na home do YouTube",
-		"- **Inclui todas as melhorias da v1.3.1-v1.3.2:** ate 88% menos RAM na bandeja, orbe pixel art animado otimizado, correcoes da extensao e releases automaticas na `main`",
+		"- **Endurecimento completo de seguranca no Desktop, motor Go, Instalador e Extensao MV3:** protecao contra DNS rebinding (Host/CORS), validacao SSRF fail-closed (DNS e portas 80/443), validacao raster em miniaturas/imagens (bloqueando SVG/HTML/HLS) e isolamento das configuracoes do Desktop na API local",
+		"- **Verificacao obrigatoria de SHA-256 no atualizador automatico:** atualizacoes agora exigem `SHA256SUMS.txt` valido, usam diretorio privado por usuario e reverificam o hash SHA-256 no disco antes de executar o instalador",
+		"- **Protecao de arquivos locais e binarios no Windows:** removido caminho compartilhado `%ProgramData%\\chocolatey\\bin`, bloqueada abertura de executaveis/scripts/UNC pelo Desktop, extensoes seguras sem sobrescrita no acelerador e limpeza da extensao ao desinstalar",
+		"- **Extensao do navegador (MV3) blindada:** Shadow DOM fechado (`closed`) + validacao `isTrusted`, autorizacao por remetente em todos os handlers do service worker e previa de imagens protegida contra SSRF (recarregue a extensao atualizada no navegador)",
+		"- **Inclui todas as melhorias da v1.3.3:** instalacao automatica do motor (`yt-dlp`, `FFmpeg`, `FFprobe`, `Node.js`) com SHA-256 e correcao definitiva do YouTube 31 B",
 	}, "\n")
 }
 

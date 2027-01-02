@@ -42,16 +42,31 @@
     metaContent('meta[property="og:video:secure_url"]') || metaContent('meta[property="og:video"]')
   );
 
+  const MAX_CANDIDATES = 30;
+  const MAX_HOOK_BUFFER_BYTES = 65536;
+  const MAX_URL_LEN = 2048;
+  const MAX_TITLE_LEN = 256;
+  const MAX_MIME_LEN = 128;
+
   const candidates = [];
   const seen = new Set();
 
   function push(item) {
-    const key = item.drm_protected ? `drm:${item.url || pageTitle}` : item.url;
+    if (candidates.length >= MAX_CANDIDATES) return;
+    const rawUrl = item && item.url ? absoluteUrl(String(item.url).trim()) : "";
+    if (!item.drm_protected && (!rawUrl || rawUrl.length > MAX_URL_LEN)) return;
+    const key = item.drm_protected ? `drm:${rawUrl || pageTitle}` : rawUrl;
     if (!key || seen.has(key)) return;
     seen.add(key);
+    const st = item.source_type === "hls" || item.source_type === "dash" ? item.source_type : "direct";
     candidates.push({
       ...item,
-      referer: item.referer || window.location.href
+      url: rawUrl || window.location.href.slice(0, MAX_URL_LEN),
+      title: String(item.title || "").trim().slice(0, MAX_TITLE_LEN),
+      poster: item.poster ? absoluteUrl(String(item.poster)).slice(0, MAX_URL_LEN) : "",
+      source_type: st,
+      mime_type: String(item.mime_type || "").trim().slice(0, MAX_MIME_LEN),
+      referer: window.location.href.slice(0, MAX_URL_LEN)
     });
   }
 
@@ -67,16 +82,17 @@
   // Drain streams captured by MAIN-world media_hook.js (Vidstack <media-player>, fetch/XHR #EXTM3U / <MPD).
   try {
     const rawBuf = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.siphonDetected;
-    if (rawBuf) {
+    if (rawBuf && rawBuf.length <= MAX_HOOK_BUFFER_BYTES) {
       const parsed = JSON.parse(rawBuf);
       if (Array.isArray(parsed)) {
-        for (const item of parsed) {
+        const limit = Math.min(parsed.length, MAX_CANDIDATES);
+        for (let i = 0; i < limit; i++) {
+          const item = parsed[i];
           if (!item || !item.url) continue;
           push({
             url: item.url,
             title: item.title || pageTitle,
             poster: ogImage,
-            referer: item.referer || window.location.href,
             source_type: item.source_type || "direct",
             mime_type: item.mime_type || ""
           });

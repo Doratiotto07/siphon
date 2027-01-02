@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 type Settings struct {
@@ -34,10 +36,17 @@ type Settings struct {
 
 func DefaultDownloadDir() string {
 	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
+	if err == nil && strings.TrimSpace(home) != "" && !security.IsUNCOrDevicePath(home) {
 		return filepath.Join(home, "Downloads", "Siphon")
 	}
-	return filepath.Join(os.TempDir(), "Siphon-Downloads")
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" && !security.IsUNCOrDevicePath(cacheDir) {
+		return filepath.Join(cacheDir, "Siphon-Downloads")
+	}
+	if dir, err := os.MkdirTemp("", "siphon-downloads-*"); err == nil && dir != "" {
+		_ = os.Chmod(dir, 0o700)
+		return dir
+	}
+	return ""
 }
 
 func Default() Settings {
@@ -87,7 +96,7 @@ func Normalize(s Settings) Settings {
 	s.DisabledSites = cleaned
 
 	dir := strings.TrimSpace(s.DownloadDir)
-	if dir == "" || !filepath.IsAbs(dir) {
+	if dir == "" || !filepath.IsAbs(dir) || security.IsUNCOrDevicePath(dir) {
 		dir = DefaultDownloadDir()
 	}
 	s.DownloadDir = filepath.Clean(dir)
@@ -123,10 +132,17 @@ func Normalize(s Settings) Settings {
 }
 
 func DefaultPath() string {
-	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" && !security.IsUNCOrDevicePath(cfgDir) {
 		return filepath.Join(cfgDir, "Siphon", "settings.json")
 	}
-	return filepath.Join(os.TempDir(), "Siphon", "settings.json")
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" && !security.IsUNCOrDevicePath(cacheDir) {
+		return filepath.Join(cacheDir, "Siphon", "settings.json")
+	}
+	if dir, err := os.MkdirTemp("", "siphon-config-*"); err == nil && dir != "" {
+		_ = os.Chmod(dir, 0o700)
+		return filepath.Join(dir, "settings.json")
+	}
+	return ""
 }
 
 type Store struct {
@@ -148,6 +164,12 @@ func NewStore(path string) *Store {
 }
 
 func (st *Store) load() {
+	if st.path == "" || st.path == "." {
+		return
+	}
+	if err := security.VerifyExistingFilePrivate(st.path); err != nil {
+		return
+	}
 	data, err := os.ReadFile(st.path)
 	if err != nil {
 		return
@@ -170,20 +192,35 @@ func (st *Store) Get() Settings {
 }
 
 func (st *Store) Save(next Settings) (Settings, error) {
-	normalized := Normalize(next)
-	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.saveLocked(next)
+}
+
+// Update atomically reads the current settings, transforms them with fn,
+// persists the normalized result, and returns the saved copy.
+func (st *Store) Update(fn func(Settings) (Settings, error)) (Settings, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cp := st.current
+	cp.DisabledSites = append([]string{}, st.current.DisabledSites...)
+	next, err := fn(cp)
+	if err != nil {
 		return Settings{}, err
 	}
+	return st.saveLocked(next)
+}
+
+func (st *Store) saveLocked(next Settings) (Settings, error) {
+	normalized := Normalize(next)
 	raw, err := json.MarshalIndent(normalized, "", "  ")
 	if err != nil {
 		return Settings{}, err
 	}
-	if err := os.WriteFile(st.path, raw, 0o644); err != nil {
+	if err := security.WriteFileAtomicPrivate(st.path, raw); err != nil {
 		return Settings{}, err
 	}
-	st.mu.Lock()
 	st.current = normalized
-	st.mu.Unlock()
 	cp := normalized
 	cp.DisabledSites = append([]string{}, normalized.DisabledSites...)
 	return cp, nil

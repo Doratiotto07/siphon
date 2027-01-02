@@ -142,9 +142,7 @@ func trimProcessTreeMemory() {
 	if procK32EmptyWorkingSet.Find() != nil {
 		return
 	}
-	if hSelf, err := windows.GetCurrentProcess(); err == nil {
-		_, _, _ = procK32EmptyWorkingSet.Call(uintptr(hSelf))
-	}
+	_, _, _ = procK32EmptyWorkingSet.Call(uintptr(windows.CurrentProcess()))
 
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
