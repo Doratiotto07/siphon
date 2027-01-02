@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 func TestFetchImageToFileStreamsAndDetectsMime(t *testing.T) {
@@ -21,10 +23,11 @@ func TestFetchImageToFileStreamsAndDetectsMime(t *testing.T) {
 	defer ts.Close()
 
 	svc := &Service{
-		baseDir:    t.TempDir(),
-		httpClient: ts.Client(),
-		ttl:        time.Minute,
-		items:      make(map[string]PreparedImage),
+		baseDir:         t.TempDir(),
+		httpClient:      ts.Client(),
+		ttl:             time.Minute,
+		allowTestClient: true,
+		items:           make(map[string]PreparedImage),
 	}
 	u, err := url.Parse(ts.URL + "/sample")
 	if err != nil {
@@ -139,5 +142,47 @@ func TestOpenFileRejectsExpiredItem(t *testing.T) {
 	}
 	if _, _, _, err := svc.OpenFile("0123456789abcdef"); err == nil {
 		t.Fatal("expected OpenFile to reject expired item")
+	}
+}
+
+func TestPrepareBlocksSSRFTargets(t *testing.T) {
+	svc := NewService(t.TempDir(), "", security.NewURLValidator(), time.Minute)
+	blocked := []string{
+		"http://127.0.0.1/secret.png",
+		"http://169.254.169.254/latest/meta-data",
+		"http://192.168.1.1/router.png",
+		"http://100.64.0.1/cgnat.png",
+		"https://example.com:8443/img.png",
+		"https://user:pass@example.com/img.png",
+		"file:///etc/passwd",
+	}
+	for _, rawURL := range blocked {
+		if _, err := svc.Prepare(context.Background(), PrepareRequest{URL: rawURL}); err == nil {
+			t.Fatalf("expected SSRF target %q to be blocked", rawURL)
+		}
+	}
+}
+
+func TestFetchImageToFileFailsClosedWithoutValidator(t *testing.T) {
+	svc := &Service{
+		baseDir:    t.TempDir(),
+		httpClient: &http.Client{},
+		ttl:        time.Minute,
+		items:      make(map[string]PreparedImage),
+	}
+	u, _ := url.Parse("https://example.com/test.png")
+	if _, _, err := svc.fetchImageToFile(context.Background(), u, "", "", filepath.Join(t.TempDir(), "out.tmp")); err == nil {
+		t.Fatal("expected fetchImageToFile to fail closed when validator is nil")
+	}
+}
+
+func TestSanitizeHTTPReferer(t *testing.T) {
+	if got := sanitizeHTTPReferer("https://user:secret@example.com/page#frag"); got != "https://example.com/page" {
+		t.Fatalf("unexpected sanitized referer: %q", got)
+	}
+	for _, bad := range []string{"javascript:alert(1)", "file:///C:/Windows/win.ini", "ftp://example.com/a", "not-a-url"} {
+		if got := sanitizeHTTPReferer(bad); got != "" {
+			t.Fatalf("expected unsafe referer %q to be dropped, got %q", bad, got)
+		}
 	}
 }

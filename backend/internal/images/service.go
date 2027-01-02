@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ const (
 	maxImageBytes     = 35 << 20 // 35 MiB
 	maxPreparedImages = 100
 )
+
+var safeImageURLRe = regexp.MustCompile(`^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?(?:[/?][^\s\x00-\x1f\x7f]*)?$`)
 
 var imageCopyBufPool = sync.Pool{
 	New: func() any {
@@ -54,11 +57,12 @@ type PreparedImage struct {
 }
 
 type Service struct {
-	baseDir    string
-	ffmpegBin  string
-	validator  *security.URLValidator
-	httpClient *http.Client
-	ttl        time.Duration
+	baseDir         string
+	ffmpegBin       string
+	validator       *security.URLValidator
+	httpClient      *http.Client
+	ttl             time.Duration
+	allowTestClient bool
 
 	mu    sync.RWMutex
 	items map[string]PreparedImage
@@ -111,7 +115,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) (PreparedImag
 		candidates = append(candidates, fb)
 	}
 
-	referer := security.SanitizeHeaderValue(req.Referer)
+	referer := sanitizeHTTPReferer(req.Referer)
 	userAgent := security.SanitizeHeaderValue(req.UserAgent)
 
 	id := newID()
@@ -327,7 +331,40 @@ func detectSafeRasterImage(head []byte) (string, bool) {
 	return "", false
 }
 
+func sanitizeHTTPReferer(raw string) string {
+	clean := security.SanitizeHeaderValue(raw)
+	if clean == "" {
+		return ""
+	}
+	u, err := url.Parse(clean)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return ""
+	}
+	if u.Host == "" {
+		return ""
+	}
+	u.User = nil
+	u.Fragment = ""
+	return u.String()
+}
+
 func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer, userAgent, destPath string) (int64, string, error) {
+	if target == nil {
+		return 0, "", fmt.Errorf("image URL is required")
+	}
+	if s.validator != nil {
+		validated, err := s.validator.Validate(ctx, target.String())
+		if err != nil {
+			return 0, "", err
+		}
+		target = validated
+	} else if !s.allowTestClient {
+		return 0, "", fmt.Errorf("SSRF URL validator is required")
+	}
+
 	safeScheme := "https"
 	if strings.EqualFold(target.Scheme, "http") {
 		safeScheme = "http"
@@ -339,7 +376,12 @@ func (s *Service) fetchImageToFile(ctx context.Context, target *url.URL, referer
 		RawPath:  target.RawPath,
 		RawQuery: target.RawQuery,
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL.String(), nil)
+	requestURL := cleanURL.String()
+	if !safeImageURLRe.MatchString(requestURL) {
+		return 0, "", fmt.Errorf("invalid image URL")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return 0, "", err
 	}
