@@ -96,8 +96,16 @@ type Service struct {
 }
 
 func NewService(ytdlpBin, ffmpegBin, ffprobeBin, tempDir string, validator *security.URLValidator, timeout, ttl time.Duration) *Service {
+	if validator == nil {
+		validator = security.NewURLValidator()
+	}
 	thumbDir := filepath.Join(tempDir, "thumbs")
-	_ = os.MkdirAll(thumbDir, 0o755)
+	_ = security.EnsurePrivateDir(thumbDir)
+	if entries, err := os.ReadDir(thumbDir); err == nil {
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(thumbDir, e.Name()))
+		}
+	}
 	return &Service{
 		ytdlpBin:   ytdlpBin,
 		ffmpegBin:  ffmpegBin,
@@ -107,6 +115,22 @@ func NewService(ytdlpBin, ffmpegBin, ffprobeBin, tempDir string, validator *secu
 		timeout:    timeout,
 		ttl:        ttl,
 		items:      make(map[string]VideoItem),
+	}
+}
+
+// Shutdown removes cached extracted thumbnail files on exit.
+func (s *Service) Shutdown() {
+	s.mu.Lock()
+	files := make([]string, 0, len(s.items))
+	for id, item := range s.items {
+		if item.LocalThumbPath != "" {
+			files = append(files, item.LocalThumbPath)
+		}
+		delete(s.items, id)
+	}
+	s.mu.Unlock()
+	for _, p := range files {
+		_ = os.Remove(p)
 	}
 }
 
@@ -228,6 +252,18 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 
 	if len(ytItems) > 0 {
 		for _, item := range ytItems {
+			// Validate every yt-dlp-derived MediaURL/AudioURL before caching to prevent playlist SSRF.
+			if strings.TrimSpace(item.MediaURL) == "" {
+				continue
+			}
+			if _, err := s.validator.Validate(ctx, item.MediaURL); err != nil {
+				continue
+			}
+			if strings.TrimSpace(item.AudioURL) != "" {
+				if _, err := s.validator.Validate(ctx, item.AudioURL); err != nil {
+					item.AudioURL = ""
+				}
+			}
 			if item.Title == "" && req.PageTitle != "" {
 				item.Title = req.PageTitle
 			}
@@ -468,6 +504,7 @@ func (s *Service) Inspect(ctx context.Context, req InspectRequest) (InspectRespo
 				thumbPath := filepath.Join(s.thumbDir, item.ID+".jpg")
 				tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
 				if err := ExtractFrameThumb(tCtx, ffmpegBin, item.MediaURL, item.Referer, userAgent, thumbPath); err == nil {
+					_ = os.Chmod(thumbPath, 0o600)
 					item.LocalThumbPath = thumbPath
 				}
 				tCancel()

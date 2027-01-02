@@ -40,6 +40,7 @@ func ProbeMedia(ctx context.Context, ffprobeBin, mediaURL, referer, userAgent st
 	}
 	args := []string{
 		"-v", "quiet",
+		"-protocol_whitelist", "http,https,tls,tcp,crypto",
 		"-print_format", "json",
 		"-show_format",
 		"-show_streams",
@@ -95,7 +96,7 @@ func ProbeMedia(ctx context.Context, ffprobeBin, mediaURL, referer, userAgent st
 }
 
 func ExtractFrameThumb(ctx context.Context, ffmpegBin, mediaURL, referer, userAgent, outPath string) error {
-	args := []string{"-y", "-loglevel", "error"}
+	args := []string{"-y", "-loglevel", "error", "-protocol_whitelist", "http,https,tls,tcp,crypto"}
 	if headers := buildFFmpegHeaders(referer, userAgent); headers != "" {
 		args = append(args, "-headers", headers)
 	}

@@ -28,9 +28,13 @@ import (
 var numericHeightRe = regexp.MustCompile(`^[1-9][0-9]{2,3}$`)
 
 var (
-	ErrJobNotFound  = errors.New("download job not found")
-	ErrFileNotReady = errors.New("download file is not ready")
+	ErrJobNotFound   = errors.New("download job not found")
+	ErrFileNotReady  = errors.New("download file is not ready")
+	ErrTooManyJobs   = errors.New("too many pending download jobs")
+	ErrBlockedSource = errors.New("blocked or invalid media URL")
 )
+
+const maxPendingJobs = 32
 
 type JobSnapshot struct {
 	ID           string    `json:"id"`
@@ -69,6 +73,7 @@ type Manager struct {
 	ffmpegBin    string
 	nodeBin      string
 	baseDir      string
+	validator    *security.URLValidator
 	timeout      time.Duration
 	ttl          time.Duration
 	sem          chan struct{}
@@ -121,11 +126,18 @@ func NewManager(ytdlpBin, ffmpegBin, tempDir string, maxConcurrent int, timeout,
 		maxConcurrent = 1
 	}
 	baseDir := filepath.Join(tempDir, "jobs")
-	_ = os.MkdirAll(baseDir, 0o755)
+	_ = security.EnsurePrivateDir(baseDir)
+	// Clean up orphaned job directories left behind by previous crashes or restarts.
+	if entries, err := os.ReadDir(baseDir); err == nil {
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(baseDir, e.Name()))
+		}
+	}
 	return &Manager{
 		ytdlpBin:  ytdlpBin,
 		ffmpegBin: ffmpegBin,
 		baseDir:   baseDir,
+		validator: security.NewURLValidator(),
 		timeout:   timeout,
 		ttl:       ttl,
 		sem:       make(chan struct{}, maxConcurrent),
@@ -133,12 +145,77 @@ func NewManager(ytdlpBin, ffmpegBin, tempDir string, maxConcurrent int, timeout,
 	}
 }
 
-func (m *Manager) Enqueue(video detector.VideoItem, quality, audioBitrate string) JobSnapshot {
+func (m *Manager) SetValidator(v *security.URLValidator) {
+	if v == nil {
+		return
+	}
+	m.mu.Lock()
+	m.validator = v
+	m.mu.Unlock()
+}
+
+// Shutdown cancels running download jobs and cleans up temporary job directories.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(m.jobs))
+	dirs := make([]string, 0, len(m.jobs))
+	for id, j := range m.jobs {
+		if j.cancel != nil {
+			cancels = append(cancels, j.cancel)
+		}
+		if j.dir != "" {
+			dirs = append(dirs, j.dir)
+		}
+		delete(m.jobs, id)
+	}
+	m.mu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+	for _, d := range dirs {
+		_ = os.RemoveAll(d)
+	}
+}
+
+func (m *Manager) Enqueue(video detector.VideoItem, quality, audioBitrate string) (JobSnapshot, error) {
+	m.mu.RLock()
+	val := m.validator
+	m.mu.RUnlock()
+	if val != nil {
+		vCtx, vCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if _, err := val.Validate(vCtx, video.MediaURL); err != nil {
+			vCancel()
+			return JobSnapshot{}, fmt.Errorf("%w: %v", ErrBlockedSource, err)
+		}
+		if strings.TrimSpace(video.AudioURL) != "" {
+			if _, err := val.Validate(vCtx, video.AudioURL); err != nil {
+				vCancel()
+				return JobSnapshot{}, fmt.Errorf("%w: %v", ErrBlockedSource, err)
+			}
+		}
+		vCancel()
+	}
+
+	m.mu.Lock()
+	pending := 0
+	for _, existing := range m.jobs {
+		if !existing.done {
+			pending++
+		}
+	}
+	if pending >= maxPendingJobs {
+		m.mu.Unlock()
+		return JobSnapshot{}, ErrTooManyJobs
+	}
+	m.mu.Unlock()
+
 	q := NormalizeQuality(quality)
 	br := NormalizeAudioBitrate(audioBitrate)
 	id := newJobID()
 	jobDir := filepath.Join(m.baseDir, id)
-	_ = os.MkdirAll(jobDir, 0o755)
+	if err := security.EnsurePrivateDir(jobDir); err != nil {
+		return JobSnapshot{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	j := &job{
@@ -167,7 +244,7 @@ func (m *Manager) Enqueue(video detector.VideoItem, quality, audioBitrate string
 	m.mu.Unlock()
 
 	go m.run(ctx, j)
-	return j.snapshot
+	return j.snapshot, nil
 }
 
 func NormalizeQuality(raw string) string {
@@ -431,7 +508,13 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		}
 	}
 
+	if ctx.Err() == context.Canceled {
+		_ = os.RemoveAll(j.dir)
+		m.finish(j, StageCancelled, 0, "", "", "", 0, "Download cancelado")
+		return
+	}
 	filename := security.SanitizeFilename(j.video.Title, ext)
+	_ = os.Chmod(filePath, 0o600)
 	m.finish(j, StageReady, 100, filePath, filename, "/api/v1/downloads/"+j.snapshot.ID+"/file", stat.Size(), "")
 }
 
@@ -439,7 +522,7 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 	itemsDir := filepath.Join(j.dir, "items")
 	outputTmpl := filepath.Join(j.dir, "output.%(ext)s")
 	if j.video.IsPlaylist {
-		_ = os.MkdirAll(itemsDir, 0o755)
+		_ = security.EnsurePrivateDir(itemsDir)
 		outputTmpl = filepath.Join(itemsDir, "%(playlist_index)02d - %(title).80s.%(ext)s")
 	}
 
@@ -571,6 +654,7 @@ func (m *Manager) executeYTDLP(ctx context.Context, j *job, container string) (s
 func (m *Manager) executeDirectFFmpeg(ctx context.Context, j *job, container string) (string, error) {
 	headers := buildDirectFFmpegHeaders(j.video.Referer, j.video.UserAgent)
 	addInput := func(args []string, mediaURL string) []string {
+		args = append(args, "-protocol_whitelist", "http,https,tls,tcp,crypto")
 		if headers != "" {
 			args = append(args, "-headers", headers)
 		}

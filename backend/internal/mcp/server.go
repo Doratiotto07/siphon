@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 const (
@@ -425,12 +429,22 @@ func (s *Server) handleDownloadImage(ctx context.Context, rawArgs json.RawMessag
 }
 
 func UpgradePinterestURL(rawURL string) string {
-	if !strings.Contains(rawURL, "i.pinimg.com/") || strings.Contains(rawURL, "/originals/") {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if !strings.EqualFold(parsed.Hostname(), "i.pinimg.com") || strings.Contains(parsed.Path, "/originals/") {
 		return ""
 	}
 	for _, seg := range []string{"/236x/", "/474x/", "/564x/", "/736x/", "/1200x/"} {
-		if strings.Contains(rawURL, seg) {
-			return strings.Replace(rawURL, seg, "/originals/", 1)
+		if strings.Contains(parsed.Path, seg) {
+			parsed.Path = strings.Replace(parsed.Path, seg, "/originals/", 1)
+			parsed.RawPath = ""
+			return parsed.String()
 		}
 	}
 	return ""
@@ -478,19 +492,28 @@ func (s *Server) doJSON(ctx context.Context, method, path string, body any) (map
 	return parsed, nil
 }
 
+const maxMCPDownloadBytes = 4 << 30 // 4 GiB
+
+var allowedMCPFilePathRe = regexp.MustCompile(`^/api/v1/(downloads|images)/[A-Za-z0-9_-]{1,64}/file$`)
+
 func (s *Server) saveRemoteFile(ctx context.Context, path, outputDir, filename string) (string, int64, error) {
+	if !allowedMCPFilePathRe.MatchString(strings.TrimSpace(path)) {
+		return "", 0, fmt.Errorf("caminho de arquivo remoto invalido")
+	}
 	dir := strings.TrimSpace(outputDir)
 	if dir == "" {
 		dir = s.defaultDir
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if security.IsUNCOrDevicePath(dir) {
+		return "", 0, fmt.Errorf("diretorio de destino UNC ou de dispositivo nao permitido")
+	}
+	if err := security.EnsurePrivateDir(dir); err != nil {
 		return "", 0, err
 	}
 	safeName := filepath.Base(strings.TrimSpace(filename))
-	if safeName == "" || safeName == "." || safeName == string(filepath.Separator) {
+	if safeName == "" || safeName == "." || safeName == ".." || safeName == string(filepath.Separator) {
 		safeName = "download.bin"
 	}
-	destPath := filepath.Join(dir, safeName)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBase+path, nil)
 	if err != nil {
@@ -507,20 +530,51 @@ func (s *Server) saveRemoteFile(ctx context.Context, path, outputDir, filename s
 	if resp.StatusCode >= 400 {
 		return "", 0, fmt.Errorf("HTTP %d ao baixar arquivo", resp.StatusCode)
 	}
+	if resp.ContentLength > maxMCPDownloadBytes {
+		return "", 0, fmt.Errorf("arquivo excede o limite maximo permitido")
+	}
 
-	out, err := os.Create(destPath)
+	out, destPath, err := createUniqueFileExclusive(dir, safeName)
 	if err != nil {
 		return "", 0, err
 	}
-	n, copyErr := io.Copy(out, resp.Body)
+	limited := io.LimitReader(resp.Body, maxMCPDownloadBytes+1)
+	n, copyErr := io.Copy(out, limited)
 	closeErr := out.Close()
 	if copyErr != nil {
+		_ = os.Remove(destPath)
 		return "", 0, copyErr
 	}
 	if closeErr != nil {
+		_ = os.Remove(destPath)
 		return "", 0, closeErr
 	}
+	if n > maxMCPDownloadBytes {
+		_ = os.Remove(destPath)
+		return "", 0, fmt.Errorf("arquivo excede o limite maximo permitido")
+	}
 	return destPath, n, nil
+}
+
+func createUniqueFileExclusive(dir, filename string) (*os.File, string, error) {
+	base := filepath.Base(filename)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 0; i < 1000; i++ {
+		name := base
+		if i > 0 {
+			name = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		}
+		candidate := filepath.Join(dir, name)
+		f, err := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			return f, candidate, nil
+		}
+		if !os.IsExist(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("nao foi possivel reservar nome unico de arquivo em %s", dir)
 }
 
 func okJSON(data any) ToolResult {

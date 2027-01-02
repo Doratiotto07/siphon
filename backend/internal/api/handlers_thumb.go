@@ -6,9 +6,31 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 const maxThumbBytes = 5 << 20 // 5 MiB
+
+func safeRasterThumbContentType(raw string) (string, bool) {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	switch base {
+	case "image/jpeg", "image/jpg":
+		return "image/jpeg", true
+	case "image/png":
+		return "image/png", true
+	case "image/webp":
+		return "image/webp", true
+	case "image/gif":
+		return "image/gif", true
+	case "image/avif":
+		return "image/avif", true
+	case "image/svg+xml":
+		return "", false
+	default:
+		return "image/jpeg", true
+	}
+}
 
 func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -19,13 +41,16 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if item.LocalThumbPath != "" {
-		f, err := os.Open(item.LocalThumbPath)
-		if err == nil {
-			defer f.Close()
-			w.Header().Set("Content-Type", "image/jpeg")
-			w.Header().Set("Cache-Control", "private, max-age=300")
-			_, _ = copyPooled(w, io.LimitReader(f, maxThumbBytes))
-			return
+		if err := security.VerifyExistingFilePrivate(item.LocalThumbPath); err == nil {
+			f, err := os.Open(item.LocalThumbPath)
+			if err == nil {
+				defer f.Close()
+				w.Header().Set("Content-Type", "image/jpeg")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+				w.Header().Set("Cache-Control", "private, max-age=300")
+				_, _ = copyPooled(w, io.LimitReader(f, maxThumbBytes))
+				return
+			}
 		}
 	}
 
@@ -74,11 +99,13 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ct := resp.Header.Get("Content-Type")
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		ct = "image/jpeg"
+	ct, allowed := safeRasterThumbContentType(resp.Header.Get("Content-Type"))
+	if !allowed {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "SVG thumbnails are not permitted")
+		return
 	}
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	_, _ = copyPooled(w, io.LimitReader(resp.Body, maxThumbBytes))
 }

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 )
 
 type Config struct {
@@ -24,12 +26,27 @@ type Config struct {
 	NodeBin                string
 }
 
-func Load() Config {
-	tempDir := envOr("TEMP_DIR", filepath.Join(os.TempDir(), "brave-video-downloader"))
+func defaultTempDir() string {
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
+		return filepath.Join(cacheDir, "Siphon", "temp")
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "Siphon", "temp")
+	}
+	if dir, err := os.MkdirTemp("", "siphon-temp-*"); err == nil && dir != "" {
+		_ = os.Chmod(dir, 0o700)
+		return dir
+	}
+	return ""
+}
 
-	// Make sure Siphon's managed bin dir is visible to child processes (e.g. yt-dlp finding ffmpeg/node).
+func Load() Config {
+	tempDir := envOr("TEMP_DIR", defaultTempDir())
+
+	// Make sure Siphon's managed bin dir is visible to child processes (e.g. yt-dlp finding ffmpeg/node),
+	// only after verifying it is a private user-owned directory.
 	if binDir := ManagedBinDir(); binDir != "" {
-		if st, err := os.Stat(binDir); err == nil && st.IsDir() {
+		if err := security.VerifyPrivateDir(binDir); err == nil {
 			AddDirToProcessPath(binDir)
 		}
 	}
@@ -58,16 +75,20 @@ func Load() Config {
 
 // ManagedBinDir returns the per-user directory where Siphon installs managed CLI tools
 // (yt-dlp, ffmpeg, ffprobe, node) without requiring administrator privileges.
+// Never falls back to a predictable shared OS temp directory.
 func ManagedBinDir() string {
 	if runtime.GOOS == "windows" {
-		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" && !security.IsUNCOrDevicePath(localApp) {
 			return filepath.Join(localApp, "Siphon", "bin")
 		}
 	}
-	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" && !security.IsUNCOrDevicePath(cfgDir) {
 		return filepath.Join(cfgDir, "Siphon", "bin")
 	}
-	return filepath.Join(os.TempDir(), "Siphon", "bin")
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" && !security.IsUNCOrDevicePath(cacheDir) {
+		return filepath.Join(cacheDir, "Siphon", "bin")
+	}
+	return ""
 }
 
 // AddDirToProcessPath appends dir to the current process PATH if not already present.
@@ -111,9 +132,11 @@ func ResolveBinary(envKey, defaultName string) string {
 		exeName += ".exe"
 	}
 	if managed := ManagedBinDir(); managed != "" {
-		candidate := filepath.Join(managed, exeName)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+		if err := security.VerifyPrivateDir(managed); err == nil {
+			candidate := filepath.Join(managed, exeName)
+			if err := security.VerifyExistingFilePrivate(candidate); err == nil {
+				return candidate
+			}
 		}
 	}
 	if p, err := exec.LookPath(defaultName); err == nil {
@@ -134,24 +157,23 @@ func ResolveBinary(envKey, defaultName string) string {
 func extraSearchDirs(toolName string) []string {
 	var dirs []string
 	if managed := ManagedBinDir(); managed != "" {
-		dirs = append(dirs, managed)
+		if err := security.VerifyPrivateDir(managed); err == nil {
+			dirs = append(dirs, managed)
+		}
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		exeDir := filepath.Dir(exe)
 		dirs = append(dirs, filepath.Join(exeDir, "bin"), exeDir)
 	}
 	if runtime.GOOS == "windows" {
-		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" && !security.IsUNCOrDevicePath(localApp) {
 			dirs = append(dirs, filepath.Join(localApp, "Microsoft", "WinGet", "Links"))
 		}
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" && !security.IsUNCOrDevicePath(home) {
 			dirs = append(dirs, filepath.Join(home, "scoop", "shims"))
 		}
-		if progData := strings.TrimSpace(os.Getenv("ProgramData")); progData != "" {
-			dirs = append(dirs, filepath.Join(progData, "chocolatey", "bin"))
-		}
 		if strings.EqualFold(toolName, "node") {
-			if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+			if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" && !security.IsUNCOrDevicePath(pf) {
 				dirs = append(dirs, filepath.Join(pf, "nodejs"))
 			}
 		}

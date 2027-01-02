@@ -27,6 +27,8 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// Never allow HTTP callers to choose arbitrary host filesystem directories.
+	req.TargetDir = ""
 	if req.Source == "" {
 		req.Source = "extension"
 	}

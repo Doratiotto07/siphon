@@ -26,7 +26,10 @@ import (
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/throttle"
 )
 
-const maxHistoryItems = 200
+const (
+	maxHistoryItems      = 200
+	maxPendingQueueItems = 100
+)
 
 const (
 	StateQueued      = "queued"
@@ -39,13 +42,14 @@ const (
 )
 
 var (
-	ErrNotFound = errors.New("queue item not found")
-	ytPctRe     = regexp.MustCompile(`\[download\]\s+(\d+(?:\.\d+)?)%`)
-	ytDestRe    = regexp.MustCompile(`^\[download\] Destination:\s+(.+)$`)
-	ytMergeRe   = regexp.MustCompile(`^\[Merger\] Merging formats into "(.+)"`)
-	ytExtractRe = regexp.MustCompile(`^\[ExtractAudio\] Destination:\s+(.+)$`)
-	ytSpeedRe   = regexp.MustCompile(`at\s+([0-9.]+\s*[KMG]?i?B/s)`)
-	ytETARe     = regexp.MustCompile(`ETA\s+(\d+:\d+(?::\d+)?)`)
+	ErrNotFound  = errors.New("queue item not found")
+	ErrQueueFull = errors.New("download queue limit reached")
+	ytPctRe      = regexp.MustCompile(`\[download\]\s+(\d+(?:\.\d+)?)%`)
+	ytDestRe     = regexp.MustCompile(`^\[download\] Destination:\s+(.+)$`)
+	ytMergeRe    = regexp.MustCompile(`^\[Merger\] Merging formats into "(.+)"`)
+	ytExtractRe  = regexp.MustCompile(`^\[ExtractAudio\] Destination:\s+(.+)$`)
+	ytSpeedRe    = regexp.MustCompile(`at\s+([0-9.]+\s*[KMG]?i?B/s)`)
+	ytETARe      = regexp.MustCompile(`ETA\s+(\d+:\d+(?::\d+)?)`)
 )
 
 type Item struct {
@@ -122,6 +126,7 @@ type Service struct {
 	mu            sync.Mutex
 	items         map[string]*Item
 	cancels       map[string]context.CancelFunc
+	runGen        map[string]uint64
 	subscribers   map[chan Snapshot]struct{}
 	onUpdate      func(Snapshot)
 	onComplete    func(Item)
@@ -131,10 +136,17 @@ type Service struct {
 }
 
 func DefaultStorePath() string {
-	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" && !security.IsUNCOrDevicePath(cfgDir) {
 		return filepath.Join(cfgDir, "Siphon", "downloads.json")
 	}
-	return filepath.Join(os.TempDir(), "Siphon", "downloads.json")
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" && !security.IsUNCOrDevicePath(cacheDir) {
+		return filepath.Join(cacheDir, "Siphon", "downloads.json")
+	}
+	if dir, err := os.MkdirTemp("", "siphon-queue-*"); err == nil && dir != "" {
+		_ = os.Chmod(dir, 0o700)
+		return filepath.Join(dir, "downloads.json")
+	}
+	return ""
 }
 
 func NewService(
@@ -163,6 +175,7 @@ func NewService(
 		limiter:     throttle.NewLimiter(cur.BandwidthLimitKBps),
 		items:       make(map[string]*Item),
 		cancels:     make(map[string]context.CancelFunc),
+		runGen:      make(map[string]uint64),
 		subscribers: make(map[chan Snapshot]struct{}),
 	}
 	svc.load()
@@ -261,15 +274,33 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Item, error)
 	if rawURL == "" {
 		return Item{}, errors.New("url is required")
 	}
-	// Validate URL against SSRF rules unless overridden by an isolated test client.
+	if len(rawURL) > 4096 {
+		return Item{}, errors.New("url exceeds maximum length")
+	}
+	// Validate URL and AudioURL against SSRF rules unless overridden by an isolated test client.
 	if s.validator != nil {
 		if _, err := s.validator.Validate(ctx, rawURL); err != nil {
 			return Item{}, err
 		}
 	}
-	if req.PageURL != "" && s.validator != nil {
-		if _, err := s.validator.Validate(ctx, req.PageURL); err != nil {
+	rawAudioURL := strings.TrimSpace(req.AudioURL)
+	if rawAudioURL != "" {
+		if len(rawAudioURL) > 4096 {
+			return Item{}, errors.New("audioUrl exceeds maximum length")
+		}
+		if s.validator != nil {
+			if _, err := s.validator.Validate(ctx, rawAudioURL); err != nil {
+				return Item{}, fmt.Errorf("invalid audioUrl: %w", err)
+			}
+		}
+	}
+	if req.PageURL != "" {
+		if len(req.PageURL) > 4096 {
 			req.PageURL = ""
+		} else if s.validator != nil {
+			if _, err := s.validator.Validate(ctx, req.PageURL); err != nil {
+				req.PageURL = ""
+			}
 		}
 	}
 
@@ -285,15 +316,25 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Item, error)
 		conns = 16
 	}
 
+	defaultDir := resolveTargetDir(curSettings, kind)
 	targetDir := strings.TrimSpace(req.TargetDir)
-	if targetDir == "" || !filepath.IsAbs(targetDir) {
-		targetDir = resolveTargetDir(curSettings, kind)
+	if targetDir == "" {
+		targetDir = defaultDir
+	} else {
+		if !filepath.IsAbs(targetDir) || security.IsUNCOrDevicePath(targetDir) {
+			return Item{}, errors.New("invalid targetDir: must be an absolute local path inside downloadDir")
+		}
+		confined, err := security.PathWithinRoot(curSettings.DownloadDir, targetDir)
+		if err != nil {
+			return Item{}, errors.New("targetDir must stay within configured downloadDir")
+		}
+		targetDir = confined
 	}
 	targetDir = filepath.Clean(targetDir)
 
-	title := strings.TrimSpace(req.Title)
+	title := clampString(strings.TrimSpace(req.Title), 240)
 	if title == "" {
-		title = deriveTitleFromURL(rawURL)
+		title = clampString(deriveTitleFromURL(rawURL), 240)
 	}
 
 	source := strings.ToLower(strings.TrimSpace(req.Source))
@@ -308,14 +349,14 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Item, error)
 		Kind:         kind,
 		Title:        title,
 		URL:          rawURL,
-		AudioURL:     strings.TrimSpace(req.AudioURL),
-		PageURL:      strings.TrimSpace(req.PageURL),
-		Referer:      strings.TrimSpace(req.Referer),
-		UserAgent:    strings.TrimSpace(req.UserAgent),
-		SourceType:   strings.ToLower(strings.TrimSpace(req.SourceType)),
-		Quality:      strings.TrimSpace(req.Quality),
-		AudioFormat:  strings.ToLower(strings.TrimSpace(req.AudioFormat)),
-		AudioBitrate: strings.TrimSpace(req.AudioBitrate),
+		AudioURL:     rawAudioURL,
+		PageURL:      clampString(strings.TrimSpace(req.PageURL), 4096),
+		Referer:      clampString(strings.TrimSpace(req.Referer), 2048),
+		UserAgent:    clampString(strings.TrimSpace(req.UserAgent), 512),
+		SourceType:   clampString(strings.ToLower(strings.TrimSpace(req.SourceType)), 32),
+		Quality:      clampString(strings.TrimSpace(req.Quality), 32),
+		AudioFormat:  clampString(strings.ToLower(strings.TrimSpace(req.AudioFormat)), 16),
+		AudioBitrate: clampString(strings.TrimSpace(req.AudioBitrate), 16),
 		Connections:  conns,
 		TargetDir:    targetDir,
 		State:        StateQueued,
@@ -324,15 +365,32 @@ func (s *Service) Enqueue(ctx context.Context, req EnqueueRequest) (Item, error)
 	}
 
 	s.mu.Lock()
+	pending := 0
+	for _, existing := range s.items {
+		if existing.State == StateQueued || existing.State == StateDownloading || existing.State == StateMerging || existing.State == StatePaused {
+			pending++
+		}
+	}
+	if pending >= maxPendingQueueItems {
+		s.mu.Unlock()
+		return Item{}, ErrQueueFull
+	}
 	s.items[item.ID] = item
 	s.pruneLocked()
-	s.persistLocked(true)
+	s.persistLocked(false)
 	cp := *item
 	s.mu.Unlock()
 
 	s.schedule()
 	s.broadcast(false)
 	return cp, nil
+}
+
+func clampString(v string, maxLen int) string {
+	if len(v) <= maxLen {
+		return v
+	}
+	return v[:maxLen]
 }
 
 func (s *Service) Pause(id string) error {
@@ -354,6 +412,7 @@ func (s *Service) Pause(id string) error {
 	item.UpdatedAt = time.Now().UnixMilli()
 	cancel := s.cancels[id]
 	delete(s.cancels, id)
+	s.runGen[id]++
 	s.persistLocked(true)
 	s.mu.Unlock()
 
@@ -394,6 +453,10 @@ func (s *Service) Retry(id string) error {
 		s.mu.Unlock()
 		return ErrNotFound
 	}
+	if item.State == StateDownloading || item.State == StateMerging || item.State == StateQueued {
+		s.mu.Unlock()
+		return nil
+	}
 	item.State = StateQueued
 	item.Error = ""
 	item.SpeedBytesPerS = 0
@@ -410,6 +473,7 @@ func (s *Service) Retry(id string) error {
 }
 
 func (s *Service) Remove(id string, deleteFile bool) error {
+	curDownloadDir := s.settings.Get().DownloadDir
 	s.mu.Lock()
 	item, ok := s.items[id]
 	if !ok {
@@ -418,8 +482,10 @@ func (s *Service) Remove(id string, deleteFile bool) error {
 	}
 	cancel := s.cancels[id]
 	delete(s.cancels, id)
+	s.runGen[id]++
 	finalPath := item.FinalPath
 	metaPath := item.MetaPath
+	targetDir := item.TargetDir
 	delete(s.items, id)
 	s.persistLocked(true)
 	s.mu.Unlock()
@@ -427,12 +493,28 @@ func (s *Service) Remove(id string, deleteFile bool) error {
 	if cancel != nil {
 		cancel()
 	}
+	safeRemove := func(p string) {
+		if p == "" || security.IsUNCOrDevicePath(p) {
+			return
+		}
+		if _, err := security.PathWithinRoot(curDownloadDir, p); err != nil {
+			if targetDir == "" {
+				return
+			}
+			if _, err2 := security.PathWithinRoot(targetDir, p); err2 != nil {
+				return
+			}
+		}
+		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 && !info.IsDir() {
+			_ = os.Remove(p)
+		}
+	}
 	if metaPath != "" {
-		_ = os.Remove(metaPath)
-		_ = os.Remove(strings.TrimSuffix(metaPath, ".siphonmeta.json") + ".siphonpart")
+		safeRemove(metaPath)
+		safeRemove(strings.TrimSuffix(metaPath, ".siphonmeta.json") + ".siphonpart")
 	}
 	if deleteFile && finalPath != "" {
-		_ = os.Remove(finalPath)
+		safeRemove(finalPath)
 	}
 	s.schedule()
 	s.broadcast(false)
@@ -454,6 +536,7 @@ func (s *Service) PauseAll() {
 			if c, ok := s.cancels[id]; ok {
 				cancels = append(cancels, c)
 				delete(s.cancels, id)
+				s.runGen[id]++
 			}
 		}
 	}
@@ -555,13 +638,15 @@ func (s *Service) schedule() {
 			break
 		}
 		ctx, cancel := context.WithCancel(context.Background())
+		s.runGen[item.ID]++
+		gen := s.runGen[item.ID]
 		s.cancels[item.ID] = cancel
 		item.State = StateDownloading
 		item.Error = ""
 		item.UpdatedAt = time.Now().UnixMilli()
 		toStart = append(toStart, *item)
 		active++
-		go s.runItem(ctx, item.ID)
+		go s.runItem(ctx, item.ID, gen)
 	}
 	if len(toStart) > 0 {
 		s.persistLocked(true)
@@ -569,7 +654,7 @@ func (s *Service) schedule() {
 	s.mu.Unlock()
 }
 
-func (s *Service) runItem(ctx context.Context, id string) {
+func (s *Service) runItem(ctx context.Context, id string, gen uint64) {
 	s.mu.Lock()
 	itemPtr, ok := s.items[id]
 	if !ok {
@@ -643,6 +728,11 @@ func (s *Service) runItem(ctx context.Context, id string) {
 
 	var completedCopy *Item
 	s.mu.Lock()
+	if s.runGen[id] != gen {
+		// Stale worker from a superseded Pause/Resume/Remove cycle: do not touch the newer run's cancel handle or state.
+		s.mu.Unlock()
+		return
+	}
 	delete(s.cancels, id)
 	cur, exists := s.items[id]
 	if exists {
@@ -752,12 +842,20 @@ func (s *Service) runHTTPAccel(ctx context.Context, item Item) error {
 }
 
 func (s *Service) runMuxedDirect(ctx context.Context, item Item) error {
-	if err := os.MkdirAll(item.TargetDir, 0o755); err != nil {
+	if err := security.EnsurePrivateDir(item.TargetDir); err != nil {
 		return err
 	}
 	_, ffmpegBin, _ := s.getBinaries()
 	if ffmpegBin == "" {
 		return errors.New("ffmpeg unavailable to merge video and audio streams")
+	}
+	if s.validator != nil {
+		if _, err := s.validator.Validate(ctx, item.URL); err != nil {
+			return err
+		}
+		if _, err := s.validator.Validate(ctx, item.AudioURL); err != nil {
+			return err
+		}
 	}
 	ref := item.Referer
 	if ref == "" {
@@ -783,11 +881,12 @@ func (s *Service) runMuxedDirect(ctx context.Context, item Item) error {
 
 	s.updateYTDLP(item.ID, StateMerging, 50, "", "", outPath)
 
-	args := []string{"-y", "-loglevel", "error"}
+	args := []string{"-y", "-loglevel", "error", "-protocol_whitelist", "http,https,tls,tcp,crypto"}
 	if hdrs.Len() > 0 {
 		args = append(args, "-headers", hdrs.String())
 	}
 	args = append(args, "-i", item.URL)
+	args = append(args, "-protocol_whitelist", "http,https,tls,tcp,crypto")
 	if hdrs.Len() > 0 {
 		args = append(args, "-headers", hdrs.String())
 	}
@@ -833,8 +932,13 @@ func (s *Service) runYTDLP(ctx context.Context, item Item) error {
 }
 
 func (s *Service) runYTDLPAttempt(ctx context.Context, item Item, withJSRuntime bool) error {
-	if err := os.MkdirAll(item.TargetDir, 0o755); err != nil {
+	if err := security.EnsurePrivateDir(item.TargetDir); err != nil {
 		return err
+	}
+	if s.validator != nil {
+		if _, err := s.validator.Validate(ctx, item.URL); err != nil {
+			return err
+		}
 	}
 	ytdlpBin, ffmpegBin, nodeBin := s.getBinaries()
 	outputTpl := filepath.Join(item.TargetDir, "%(title).120B.%(ext)s")
@@ -1061,25 +1165,27 @@ func (s *Service) broadcast(throttled bool) {
 	s.lastBroadcast = time.Now()
 	snap := s.snapshotLocked()
 	cb := s.onUpdate
-	subs := make([]chan Snapshot, 0, len(s.subscribers))
+	// Non-blocking send under lock prevents sending on a channel closed by a disconnecting subscriber.
 	for ch := range s.subscribers {
-		subs = append(subs, ch)
-	}
-	s.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- snap:
 		default:
-			// Drop oldest event for slow subscribers instead of blocking workers.
 		}
 	}
+	s.mu.Unlock()
+
 	if cb != nil {
 		cb(snap)
 	}
 }
 
 func (s *Service) load() {
+	if s.storePath == "" || s.storePath == "." {
+		return
+	}
+	if err := security.VerifyExistingFilePrivate(s.storePath); err != nil {
+		return
+	}
 	raw, err := os.ReadFile(s.storePath)
 	if err != nil {
 		return
@@ -1088,6 +1194,7 @@ func (s *Service) load() {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return
 	}
+	curSettings := s.settings.Get()
 	for _, it := range list {
 		if it.ID == "" {
 			continue
@@ -1099,12 +1206,37 @@ func (s *Service) load() {
 			it.ETASeconds = 0
 			it.ETAText = ""
 		}
+		// Confine persisted paths strictly inside the configured download root on load.
+		if it.TargetDir == "" || security.IsUNCOrDevicePath(it.TargetDir) {
+			it.TargetDir = resolveTargetDir(curSettings, it.Kind)
+		} else if confined, err := security.PathWithinRoot(curSettings.DownloadDir, it.TargetDir); err == nil {
+			it.TargetDir = confined
+		} else {
+			it.TargetDir = resolveTargetDir(curSettings, it.Kind)
+		}
+		if it.MetaPath != "" {
+			if confined, err := security.PathWithinRoot(curSettings.DownloadDir, it.MetaPath); err == nil {
+				it.MetaPath = confined
+			} else {
+				it.MetaPath = ""
+			}
+		}
+		if it.FinalPath != "" {
+			if confined, err := security.PathWithinRoot(curSettings.DownloadDir, it.FinalPath); err == nil {
+				it.FinalPath = confined
+			} else {
+				it.FinalPath = ""
+			}
+		}
 		cp := it
 		s.items[it.ID] = &cp
 	}
 }
 
 func (s *Service) persistLocked(force bool) {
+	if s.storePath == "" || s.storePath == "." {
+		return
+	}
 	if !force && time.Since(s.lastPersist) < 2*time.Second {
 		return
 	}
@@ -1112,16 +1244,11 @@ func (s *Service) persistLocked(force bool) {
 	for _, it := range s.items {
 		list = append(list, *it)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.storePath), 0o755); err != nil {
-		return
-	}
 	raw, err := json.Marshal(list)
 	if err != nil {
 		return
 	}
-	tmp := s.storePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err == nil {
-		_ = os.Rename(tmp, s.storePath)
+	if err := security.WriteFileAtomicPrivate(s.storePath, raw); err == nil {
 		s.lastPersist = time.Now()
 	}
 }
@@ -1199,12 +1326,12 @@ func detectKind(rawURL, requested string) string {
 	case ".m3u8", ".mpd":
 		return "video"
 	}
+	if u.Query().Has("list") && (host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") || host == "youtu.be") {
+		return "playlist"
+	}
 	pathLower := strings.ToLower(u.Path)
 	if strings.Contains(pathLower, "/video/") || strings.Contains(pathLower, "/watch") || strings.Contains(pathLower, "/embed/") {
 		return "video"
-	}
-	if strings.Contains(u.RawQuery, "list=") && (strings.Contains(host, "youtube.com") || strings.Contains(host, "youtu.be")) {
-		return "playlist"
 	}
 	for _, known := range []string{"youtube.com", "youtu.be", "instagram.com", "tiktok.com", "twitter.com", "x.com", "vimeo.com", "twitch.tv", "soundcloud.com", "dailymotion.com", "reddit.com", "facebook.com", "fb.watch"} {
 		if host == known || strings.HasSuffix(host, "."+known) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/accel"
+	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/security"
 	"github.com/vibexagencyoficial-bit/brave-video-downloader/internal/settings"
 )
 
@@ -69,5 +70,50 @@ func TestQueueEnqueueCompleteAndPersist(t *testing.T) {
 	rs := reloaded.Snapshot()
 	if len(rs.Items) != 1 || rs.Items[0].ID != item.ID || rs.Items[0].State != StateCompleted {
 		t.Fatalf("unexpected reloaded snapshot: %+v", rs)
+	}
+}
+
+func TestDetectKindRequiresExactYouTubeDomain(t *testing.T) {
+	if got := detectKind("https://evil-youtube.com/file.bin?list=PL123", "auto"); got == "playlist" {
+		t.Fatalf("lookalike hostname must not trigger playlist mode, got %q", got)
+	}
+	if got := detectKind("https://youtube.com.attacker.test/?list=PL123", "auto"); got == "playlist" {
+		t.Fatalf("lookalike suffix hostname must not trigger playlist mode, got %q", got)
+	}
+	if got := detectKind("https://www.youtube.com/watch?v=abc&list=PL123", "auto"); got != "playlist" {
+		t.Fatalf("expected real YouTube list URL to be playlist, got %q", got)
+	}
+}
+
+func TestQueueTargetDirConfinementAndAudioURLValidation(t *testing.T) {
+	tmp := t.TempDir()
+	dlDir := filepath.Join(tmp, "downloads")
+	outsideDir := filepath.Join(tmp, "outside")
+	st := settings.NewStore(filepath.Join(tmp, "settings.json"))
+	_, _ = st.Save(settings.Settings{
+		Language:               "pt-BR",
+		DownloadDir:            dlDir,
+		MaxConcurrentDownloads: 1,
+		ConnectionsPerDownload: 2,
+	})
+
+	validator := security.NewURLValidator()
+	svc := NewService(filepath.Join(tmp, "downloads.json"), "yt-dlp", "ffmpeg", validator, st)
+	defer svc.Shutdown()
+
+	if _, err := svc.Enqueue(context.Background(), EnqueueRequest{
+		URL:       "https://example.com/video.mp4",
+		TargetDir: outsideDir,
+		Kind:      "video",
+	}); err == nil {
+		t.Fatal("expected TargetDir outside DownloadDir to be rejected")
+	}
+
+	if _, err := svc.Enqueue(context.Background(), EnqueueRequest{
+		URL:      "https://example.com/video.mp4",
+		AudioURL: "http://127.0.0.1:8080/internal",
+		Kind:     "video",
+	}); err == nil {
+		t.Fatal("expected loopback AudioURL to be rejected")
 	}
 }

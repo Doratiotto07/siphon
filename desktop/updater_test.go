@@ -151,3 +151,30 @@ func TestUpdaterCheckAndPendingChangelog(t *testing.T) {
 		t.Fatalf("expected pending update record to be cleared")
 	}
 }
+
+func TestUpdaterDownloadAndLaunchFailsClosedWithoutChecksums(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(ghReleaseResponse{
+			TagName: "v9.9.9",
+			Name:    "Siphon v9.9.9",
+			HTMLURL: "https://github.com/Doratiotto07/siphon/releases/tag/v9.9.9",
+			Assets: []ghReleaseAsset{
+				{
+					Name:               "Siphon-Setup-v9.9.9-windows-x64.exe",
+					Size:               2048,
+					BrowserDownloadURL: "https://github.com/Doratiotto07/siphon/releases/download/v9.9.9/Siphon-Setup-v9.9.9-windows-x64.exe",
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	u := newUpdaterService()
+	u.latestAPIOverride = srv.URL
+	u.pendingFilePath = filepath.Join(t.TempDir(), "pending-update.json")
+
+	err := u.DownloadAndLaunch(context.Background(), "en", nil)
+	if err == nil {
+		t.Fatalf("expected DownloadAndLaunch to fail closed when SHA256SUMS.txt is missing")
+	}
+}

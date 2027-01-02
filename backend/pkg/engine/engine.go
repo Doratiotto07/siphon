@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -48,6 +47,7 @@ type Engine struct {
 	queue      *queue.Service
 	det        *detector.Service
 	dlMgr      *downloader.Manager
+	imgSvc     *images.Service
 	validator  *security.URLValidator
 	apiServer  *api.Server
 	httpServer *http.Server
@@ -199,7 +199,7 @@ func (e *Engine) Status() (bool, string) {
 }
 
 func (e *Engine) Start(onSettingsChanged func(Settings)) error {
-	if err := os.MkdirAll(e.cfg.TempDir, 0o755); err != nil {
+	if err := security.EnsurePrivateDir(e.cfg.TempDir); err != nil {
 		e.setState(false, err.Error())
 		return err
 	}
@@ -214,6 +214,7 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 		e.cfg.MaxConcurrentDownloads, e.cfg.DownloadTimeout, e.cfg.FileTTL,
 	)
 	dl.SetBinaries(e.cfg.YTDLPBin, e.cfg.FFmpegBin, e.cfg.NodeBin)
+	dl.SetValidator(e.validator)
 	dl.SetVideoEncoder(e.store.Get().VideoEncoder)
 	imgSvc := images.NewService(e.cfg.TempDir, e.cfg.FFmpegBin, e.validator, e.cfg.FileTTL)
 
@@ -243,6 +244,7 @@ func (e *Engine) Start(onSettingsChanged func(Settings)) error {
 	e.apiServer = srv
 	e.det = det
 	e.dlMgr = dl
+	e.imgSvc = imgSvc
 	e.httpServer = httpSrv
 	e.cleanStop = cancel
 	e.running = true
@@ -282,6 +284,9 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	e.mu.Lock()
 	stop := e.cleanStop
 	httpSrv := e.httpServer
+	det := e.det
+	dl := e.dlMgr
+	imgSvc := e.imgSvc
 	e.cleanStop = nil
 	e.httpServer = nil
 	e.running = false
@@ -290,10 +295,20 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	if stop != nil {
 		stop()
 	}
+	var err error
 	if httpSrv != nil {
-		return httpSrv.Shutdown(ctx)
+		err = httpSrv.Shutdown(ctx)
 	}
-	return nil
+	if dl != nil {
+		dl.Shutdown()
+	}
+	if imgSvc != nil {
+		imgSvc.Shutdown()
+	}
+	if det != nil {
+		det.Shutdown()
+	}
+	return err
 }
 
 func (e *Engine) setState(running bool, errMsg string) {

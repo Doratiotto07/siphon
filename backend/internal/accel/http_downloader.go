@@ -24,17 +24,24 @@ import (
 )
 
 const (
-	defaultMinSegmentSize = 2 << 20 // 2 MiB
+	defaultMinSegmentSize = 2 << 20  // 2 MiB
+	maxDownloadBytes      = 20 << 30 // 20 GiB safety ceiling
 	userAgent             = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var (
 	ErrHTMLPage       = errors.New("url points to an HTML webpage, not a direct downloadable file")
 	ErrNonMediaStream = errors.New("url returned a YouTube UMP/SABR control stream instead of a playable media file")
+	ErrFileTooLarge   = errors.New("download exceeds maximum allowed size")
 	invalidNameRe     = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
 	multiSpaceRe      = regexp.MustCompile(`\s+`)
-	safeExtRe         = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
-	reservedNames     = map[string]struct{}{
+	safeDownloadExts  = map[string]struct{}{
+		"mp4": {}, "mkv": {}, "webm": {}, "mov": {}, "m4v": {}, "avi": {}, "flv": {}, "ts": {},
+		"m4a": {}, "mp3": {}, "wav": {}, "opus": {}, "flac": {}, "ogg": {}, "aac": {},
+		"jpg": {}, "jpeg": {}, "png": {}, "webp": {}, "gif": {}, "avif": {}, "bmp": {},
+		"zip": {}, "rar": {}, "7z": {}, "tar": {}, "gz": {}, "pdf": {}, "txt": {}, "srt": {}, "vtt": {}, "bin": {},
+	}
+	reservedNames = map[string]struct{}{
 		"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
 		"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
 		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
@@ -123,10 +130,10 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 			return Result{}, err
 		}
 	}
-	if req.DestDir == "" {
-		return Result{}, errors.New("destination directory is required")
+	if req.DestDir == "" || security.IsUNCOrDevicePath(req.DestDir) {
+		return Result{}, errors.New("valid local destination directory is required")
 	}
-	if err := os.MkdirAll(req.DestDir, 0o755); err != nil {
+	if err := security.EnsurePrivateDir(req.DestDir); err != nil {
 		return Result{}, err
 	}
 
@@ -142,12 +149,19 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 	}
 
 	var meta *Meta
+	var reservedFile *os.File
+	resuming := false
 	metaPath := strings.TrimSpace(req.ResumeMetaPath)
 	if metaPath != "" {
 		if loaded, err := loadMeta(metaPath); err == nil && loaded.URL == req.URL && loaded.SupportsRanges && len(loaded.Segments) > 0 {
-			if _, statErr := os.Stat(loaded.PartPath); statErr == nil {
-				meta = loaded
-				conns = len(meta.Segments)
+			if _, okErr := security.PathWithinRoot(req.DestDir, loaded.PartPath); okErr == nil {
+				if _, okFinal := security.PathWithinRoot(req.DestDir, loaded.FinalPath); okFinal == nil {
+					if _, statErr := os.Stat(loaded.PartPath); statErr == nil && loaded.TotalBytes <= maxDownloadBytes {
+						meta = loaded
+						conns = len(meta.Segments)
+						resuming = true
+					}
+				}
 			}
 		}
 	}
@@ -157,8 +171,14 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		finalPath := uniquePath(req.DestDir, filename)
-		partPath := finalPath + ".siphonpart"
+		if probed.totalBytes > maxDownloadBytes {
+			return Result{}, ErrFileTooLarge
+		}
+		finalPath, partPath, partFile, err := reserveUniquePartFile(req.DestDir, filename)
+		if err != nil {
+			return Result{}, err
+		}
+		reservedFile = partFile
 		metaPath = finalPath + ".siphonmeta.json"
 
 		if probed.supportsRanges && probed.totalBytes >= minSeg && conns > 1 {
@@ -191,7 +211,7 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 	}
 
 	if !meta.SupportsRanges {
-		res, err := d.downloadSingle(ctx, req, meta)
+		res, err := d.downloadSingle(ctx, req, meta, reservedFile)
 		if err != nil {
 			return Result{MetaPath: metaPath, FinalPath: meta.FinalPath, Filename: filepath.Base(meta.FinalPath)}, err
 		}
@@ -200,14 +220,28 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 	}
 
 	if err := saveMeta(metaPath, meta); err != nil {
+		if reservedFile != nil {
+			_ = reservedFile.Close()
+			_ = os.Remove(meta.PartPath)
+		}
 		return Result{}, err
 	}
 
-	file, err := os.OpenFile(meta.PartPath, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return Result{}, err
+	var file *os.File
+	if reservedFile != nil {
+		file = reservedFile
+	} else {
+		var err error
+		file, err = os.OpenFile(meta.PartPath, os.O_RDWR, 0o600)
+		if err != nil {
+			return Result{}, err
+		}
 	}
-	if meta.TotalBytes > 0 {
+	if meta.TotalBytes > maxDownloadBytes {
+		_ = file.Close()
+		return Result{}, ErrFileTooLarge
+	}
+	if meta.TotalBytes > 0 && !resuming {
 		if st, stErr := file.Stat(); stErr == nil && st.Size() < meta.TotalBytes {
 			if err := file.Truncate(meta.TotalBytes); err != nil {
 				_ = file.Close()
@@ -327,9 +361,11 @@ func (d *Downloader) Download(ctx context.Context, req Request) (Result, error) 
 		}, firstErr
 	}
 
-	if err := finalizePartFile(meta.PartPath, meta.FinalPath); err != nil {
+	finalPath, err := finalizePartFile(meta.PartPath, meta.FinalPath)
+	if err != nil {
 		return Result{}, err
 	}
+	meta.FinalPath = finalPath
 	_ = os.Remove(metaPath)
 
 	if req.OnProgress != nil {
@@ -432,9 +468,12 @@ func (d *Downloader) downloadSegment(
 	return nil
 }
 
-func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta) (Result, error) {
+func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta, reservedFile *os.File) (Result, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
 	if err != nil {
+		if reservedFile != nil {
+			_ = reservedFile.Close()
+		}
 		return Result{}, err
 	}
 	ua := strings.TrimSpace(req.UserAgent)
@@ -447,19 +486,39 @@ func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta
 	}
 	resp, err := d.httpClient.Do(httpReq)
 	if err != nil {
+		if reservedFile != nil {
+			_ = reservedFile.Close()
+		}
 		return Result{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if reservedFile != nil {
+			_ = reservedFile.Close()
+		}
 		return Result{}, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
 	}
 	if meta.TotalBytes <= 0 && resp.ContentLength > 0 {
 		meta.TotalBytes = resp.ContentLength
 	}
+	if meta.TotalBytes > maxDownloadBytes {
+		if reservedFile != nil {
+			_ = reservedFile.Close()
+		}
+		return Result{}, ErrFileTooLarge
+	}
 
-	out, err := os.Create(meta.PartPath)
-	if err != nil {
-		return Result{}, err
+	out := reservedFile
+	if out == nil {
+		out, err = os.OpenFile(meta.PartPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+
+	maxAllowed := int64(maxDownloadBytes)
+	if meta.TotalBytes > 0 && meta.TotalBytes < maxAllowed {
+		maxAllowed = meta.TotalBytes
 	}
 
 	var reader io.Reader = resp.Body
@@ -480,6 +539,11 @@ func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta
 		}
 		n, readErr := reader.Read(buf)
 		if n > 0 {
+			if total+int64(n) > maxAllowed {
+				_ = out.Close()
+				_ = os.Remove(meta.PartPath)
+				return Result{}, ErrFileTooLarge
+			}
 			if _, wErr := out.Write(buf[:n]); wErr != nil {
 				_ = out.Close()
 				return Result{}, wErr
@@ -515,9 +579,11 @@ func (d *Downloader) downloadSingle(ctx context.Context, req Request, meta *Meta
 	if err := out.Close(); err != nil {
 		return Result{}, err
 	}
-	if err := finalizePartFile(meta.PartPath, meta.FinalPath); err != nil {
+	finalPath, err := finalizePartFile(meta.PartPath, meta.FinalPath)
+	if err != nil {
 		return Result{}, err
 	}
+	meta.FinalPath = finalPath
 	if meta.TotalBytes <= 0 {
 		meta.TotalBytes = total
 	}
@@ -710,8 +776,10 @@ func SanitizeDownloadFilename(stem, ext string) string {
 	}
 
 	safeExt := strings.ToLower(strings.Trim(strings.TrimSpace(ext), "."))
-	if safeExt != "" && !safeExtRe.MatchString(safeExt) {
-		safeExt = "bin"
+	if safeExt != "" {
+		if _, allowed := safeDownloadExts[safeExt]; !allowed {
+			safeExt = "bin"
+		}
 	}
 	if safeExt == "" {
 		return clean
@@ -719,26 +787,61 @@ func SanitizeDownloadFilename(stem, ext string) string {
 	return clean + "." + safeExt
 }
 
-func uniquePath(dir, filename string) string {
+func reserveUniquePartFile(dir, filename string) (finalPath, partPath string, file *os.File, err error) {
 	base := filepath.Base(filename)
-	candidate := filepath.Join(dir, base)
-	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-		return candidate
-	}
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	for i := 1; i < 1000; i++ {
-		next := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Stat(next); errors.Is(err, os.ErrNotExist) {
-			return next
+	for i := 0; i < 1000; i++ {
+		name := base
+		if i > 0 {
+			name = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		}
+		candFinal := filepath.Join(dir, name)
+		if _, statErr := os.Stat(candFinal); !errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		candPart := candFinal + ".siphonpart"
+		f, openErr := os.OpenFile(candPart, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if openErr == nil {
+			return candFinal, candPart, f, nil
+		}
+		if !errors.Is(openErr, os.ErrExist) {
+			return "", "", nil, openErr
 		}
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
+	candFinal := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
+	candPart := candFinal + ".siphonpart"
+	f, openErr := os.OpenFile(candPart, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if openErr != nil {
+		return "", "", nil, openErr
+	}
+	return candFinal, candPart, f, nil
 }
 
-func finalizePartFile(partPath, finalPath string) error {
-	_ = os.Remove(finalPath)
-	return os.Rename(partPath, finalPath)
+func finalizePartFile(partPath, finalPath string) (string, error) {
+	target := finalPath
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		dir := filepath.Dir(finalPath)
+		base := filepath.Base(finalPath)
+		ext := filepath.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		found := ""
+		for i := 1; i < 1000; i++ {
+			cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+			if _, sErr := os.Stat(cand); errors.Is(sErr, os.ErrNotExist) {
+				found = cand
+				break
+			}
+		}
+		if found == "" {
+			found = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
+		}
+		target = found
+	}
+	if err := os.Rename(partPath, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func saveMeta(path string, meta *Meta) error {
@@ -746,11 +849,7 @@ func saveMeta(path string, meta *Meta) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return security.WriteFileAtomicPrivate(path, raw)
 }
 
 func loadMeta(path string) (*Meta, error) {

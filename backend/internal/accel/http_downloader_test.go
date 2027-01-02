@@ -113,6 +113,46 @@ func TestSanitizeDownloadFilename(t *testing.T) {
 	if got := SanitizeDownloadFilename("../../secret", "mp4"); strings.Contains(got, "..") || strings.Contains(got, "/") {
 		t.Fatalf("expected traversal stripped, got %q", got)
 	}
+	for _, ext := range []string{"exe", "bat", "cmd", "ps1", "lnk", "svg", "html", "hta"} {
+		got := SanitizeDownloadFilename("payload", ext)
+		if !strings.HasSuffix(got, ".bin") {
+			t.Fatalf("expected dangerous ext %q to be mapped to .bin, got %q", ext, got)
+		}
+	}
+}
+
+func TestDownloadDoesNotOverwriteExistingFile(t *testing.T) {
+	payload1 := []byte("first-file-content-1234567890")
+	payload2 := []byte("second-file-content-0987654321")
+	current := payload1
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "clip.mp4", testModTime, bytes.NewReader(current))
+	}))
+	defer ts.Close()
+
+	dl := NewWithClient(ts.Client())
+	dest := t.TempDir()
+	res1, err := dl.Download(context.Background(), Request{URL: ts.URL + "/clip.mp4", DestDir: dest, Connections: 1})
+	if err != nil {
+		t.Fatalf("first download failed: %v", err)
+	}
+	current = payload2
+	res2, err := dl.Download(context.Background(), Request{URL: ts.URL + "/clip.mp4", DestDir: dest, Connections: 1})
+	if err != nil {
+		t.Fatalf("second download failed: %v", err)
+	}
+	if res1.FinalPath == res2.FinalPath {
+		t.Fatalf("expected distinct paths to avoid overwrite, both got %q", res1.FinalPath)
+	}
+	b1, err := os.ReadFile(res1.FinalPath)
+	if err != nil || !bytes.Equal(b1, payload1) {
+		t.Fatalf("first file was overwritten or corrupted")
+	}
+	b2, err := os.ReadFile(res2.FinalPath)
+	if err != nil || !bytes.Equal(b2, payload2) {
+		t.Fatalf("second file content mismatch")
+	}
 }
 
 func TestDownloaderRejectsYouTubeUMPStream(t *testing.T) {

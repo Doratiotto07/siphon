@@ -31,8 +31,8 @@ func tuneRuntimeMemory() {
 func main() {
 	tuneRuntimeMemory()
 	cfg := config.Load()
-	if err := os.MkdirAll(cfg.TempDir, 0o755); err != nil {
-		log.Fatalf("failed to create temp dir %q: %v", cfg.TempDir, err)
+	if err := security.EnsurePrivateDir(cfg.TempDir); err != nil {
+		log.Fatalf("failed to create private temp dir %q: %v", cfg.TempDir, err)
 	}
 
 	validator := security.NewURLValidator()
@@ -53,6 +53,7 @@ func main() {
 		cfg.DownloadTimeout,
 		cfg.FileTTL,
 	)
+	dl.SetValidator(validator)
 
 	imgSvc := images.NewService(
 		cfg.TempDir,
@@ -98,5 +99,8 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	dl.Shutdown()
+	imgSvc.Shutdown()
+	det.Shutdown()
 	log.Println("server stopped cleanly")
 }

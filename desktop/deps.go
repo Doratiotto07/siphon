@@ -178,10 +178,10 @@ func (m *depsManager) Install(
 	}()
 
 	cleanDir := filepath.Clean(strings.TrimSpace(binDir))
-	if cleanDir == "" || cleanDir == "." {
+	if cleanDir == "" || cleanDir == "." || isUNCOrDevicePath(cleanDir) {
 		return errors.New("invalid managed bin directory")
 	}
-	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+	if err := ensurePrivateDir(cleanDir); err != nil {
 		return fmt.Errorf("create bin dir: %w", err)
 	}
 

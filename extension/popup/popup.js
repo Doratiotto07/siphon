@@ -345,7 +345,9 @@ function looksLikePlaylistUrl(rawUrl) {
 async function checkBackend() {
   try {
     // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request -- local loopback backend only
-    const res = await fetch(`${API_BASE}/api/v1/health`);
+    const res = await fetch(`${API_BASE}/api/v1/health`, {
+      headers: { "X-Siphon-Client": "extension" }
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     els.backendStatus.textContent = data.ytdlp && data.ffmpeg ? "Online" : "Online (deps?)";
@@ -508,18 +510,33 @@ function createImageCard(image) {
 
   const thumbWrap = document.createElement("div");
   thumbWrap.className = "thumb-wrap";
-  const img = document.createElement("img");
-  img.className = "thumb-img thumb-img-contain";
-  img.src = image.preview_url || image.url;
-  img.alt = image.title || "Imagem detectada";
-  img.addEventListener("error", () => {
-    img.remove();
-    const ph = document.createElement("div");
-    ph.className = "thumb-placeholder";
+  const ph = document.createElement("div");
+  ph.className = "thumb-placeholder";
+  ph.textContent = "Carregando previa...";
+  thumbWrap.appendChild(ph);
+
+  const previewUrl = String(image.preview_url || image.url || "").trim();
+  if (previewUrl) {
+    chrome.runtime.sendMessage({ type: "API_IMAGE_PREVIEW", url: previewUrl })
+      .then((res) => {
+        if (!thumbWrap.isConnected) return;
+        if (res && res.ok && res.dataUrl && String(res.dataUrl).startsWith("data:image/")) {
+          ph.remove();
+          const img = document.createElement("img");
+          img.className = "thumb-img thumb-img-contain";
+          img.src = res.dataUrl;
+          img.alt = image.title || "Imagem detectada";
+          thumbWrap.prepend(img);
+        } else {
+          ph.textContent = "Sem previa";
+        }
+      })
+      .catch(() => {
+        if (ph.isConnected) ph.textContent = "Sem previa";
+      });
+  } else {
     ph.textContent = "Sem previa";
-    thumbWrap.prepend(ph);
-  });
-  thumbWrap.appendChild(img);
+  }
 
   const badge = document.createElement("span");
   badge.className = "thumb-badge";
@@ -642,10 +659,13 @@ function createVideoCard(video, opts = {}) {
   const thumbWrap = document.createElement("div");
   thumbWrap.className = "thumb-wrap";
 
-  if (video.thumbnail_url) {
+  const safeThumbPath = typeof video.thumbnail_url === "string" && /^\/api\/v1\/thumb\/[0-9a-f]{16}$/.test(video.thumbnail_url)
+    ? video.thumbnail_url
+    : "";
+  if (safeThumbPath) {
     const img = document.createElement("img");
     img.className = "thumb-img";
-    img.src = `${API_BASE}${video.thumbnail_url}`;
+    img.src = `${API_BASE}${safeThumbPath}`;
     img.alt = video.title || "Miniatura do video";
     img.loading = "eager";
     img.addEventListener("error", () => {

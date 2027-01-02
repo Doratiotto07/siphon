@@ -39,7 +39,15 @@ func (s *Server) handleCreateDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snap := s.downloader.Enqueue(item, req.Quality, req.AudioBitrate)
+	snap, err := s.downloader.Enqueue(item, req.Quality, req.AudioBitrate)
+	if err != nil {
+		if errors.Is(err, downloader.ErrTooManyJobs) {
+			writeJSONError(w, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusAccepted, snap)
 }
 
