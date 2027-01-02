@@ -727,19 +727,15 @@ func defaultChangelogForVersion(version, lang string) string {
 	if strings.EqualFold(lang, "en") {
 		return strings.Join([]string{
 			"### What's New in Siphon v" + version,
-			"- **Comprehensive security hardening across Desktop, Go engine, Installer, and MV3 Extension:** strict loopback Host/CORS protection against DNS rebinding, fail-closed DNS/port SSRF validation, raster-only thumbnail & image verification (blocking SVG/HTML/HLS), and isolated extension settings sync",
-			"- **Mandatory SHA-256 self-updater verification:** updates now require a valid `SHA256SUMS.txt` digest, stage into a private per-user directory, and re-verify on-disk SHA-256 before launching",
-			"- **Safer local file handling & Windows binary resolution:** removed shared `%ProgramData%\\chocolatey\\bin` search path, blocked opening executable/script/UNC paths from Desktop, enforced safe download extensions & non-overwriting downloads, and added clean extension removal on uninstall",
-			"- **Hardened browser extension (MV3):** closed Shadow DOM + `isTrusted` event checks, strict sender authorization on every background message handler, and SSRF-hardened image previews (reload the updated extension package to apply)",
+			"- **SSRF / CodeQL CWE-918 security fix:** enforces fail-closed 7-layer SSRF validation directly inside `images.Service.fetchImageToFile`, strict structural URL barrier checks, and HTTP(S)-only `Referer` sanitization with regression tests",
+			"- **Includes all v1.3.4 security hardening:** strict loopback Host/CORS anti-DNS-rebinding, mandatory fail-closed `SHA256SUMS.txt` self-updater verification, closed Shadow DOM + `isTrusted` gating in the MV3 extension, and raster-only image/thumbnail validation",
 			"- **Includes all v1.3.3 improvements:** automatic SHA-256 verified `yt-dlp`/`ffmpeg`/`ffprobe`/`node` engine setup and YouTube UMP/SABR 31-byte fix",
 		}, "\n")
 	}
 	return strings.Join([]string{
 		"### Novidades do Siphon v" + version,
-		"- **Endurecimento completo de seguranca no Desktop, motor Go, Instalador e Extensao MV3:** protecao contra DNS rebinding (Host/CORS), validacao SSRF fail-closed (DNS e portas 80/443), validacao raster em miniaturas/imagens (bloqueando SVG/HTML/HLS) e isolamento das configuracoes do Desktop na API local",
-		"- **Verificacao obrigatoria de SHA-256 no atualizador automatico:** atualizacoes agora exigem `SHA256SUMS.txt` valido, usam diretorio privado por usuario e reverificam o hash SHA-256 no disco antes de executar o instalador",
-		"- **Protecao de arquivos locais e binarios no Windows:** removido caminho compartilhado `%ProgramData%\\chocolatey\\bin`, bloqueada abertura de executaveis/scripts/UNC pelo Desktop, extensoes seguras sem sobrescrita no acelerador e limpeza da extensao ao desinstalar",
-		"- **Extensao do navegador (MV3) blindada:** Shadow DOM fechado (`closed`) + validacao `isTrusted`, autorizacao por remetente em todos os handlers do service worker e previa de imagens protegida contra SSRF (recarregue a extensao atualizada no navegador)",
+		"- **Correcao de seguranca SSRF / CodeQL CWE-918:** validacao SSRF fail-closed de 7 camadas aplicada diretamente dentro de `images.Service.fetchImageToFile`, barreira estrutural estrita de URL e sanitizacao de `Referer` apenas para `http://`/`https://` com testes de regressao",
+		"- **Inclui todo o endurecimento de seguranca da v1.3.4:** protecao contra DNS rebinding (Host/CORS), verificacao obrigatoria de `SHA256SUMS.txt` no atualizador, Shadow DOM fechado + `isTrusted` na extensao MV3 e validacao raster em imagens/miniaturas",
 		"- **Inclui todas as melhorias da v1.3.3:** instalacao automatica do motor (`yt-dlp`, `FFmpeg`, `FFprobe`, `Node.js`) com SHA-256 e correcao definitiva do YouTube 31 B",
 	}, "\n")
 }
